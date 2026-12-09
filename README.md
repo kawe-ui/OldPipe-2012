@@ -19,5 +19,5 @@ Second method: To install it, you need to put the oldpipe source code in the htd
 ### <img width="1513" height="755" alt="Снимок экрана 2026-09-12 185516" src="https://github.com/user-attachments/assets/a840972b-81c6-450f-99b5-f2e7940c0517" /> ###
 
 # Example rule structure (verify against your setup):
-# Match:    REGEX:^https://www.youtube.com/(.*)
-# Action:   http://127.0.0.1/$1
+ Match:    REGEX:^https://www.youtube.com/(.*)
+ Action:   http://127.0.0.1/$1

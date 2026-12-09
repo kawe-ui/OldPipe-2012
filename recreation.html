@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <title>YouTube 2012 - Cosmic Panda Test</title>
+  <style>
+    /* Базовые стили для контейнера Cosmic Panda */
+    #watch-headline-container {
+      font-family: Arial, sans-serif;
+      font-size: 11px;
+      color: #333;
+      background: #f1f1f1;
+      padding: 10px;
+      border-bottom: 1px solid #d3d3d3;
+      width: 640px;
+    }
+    
+    #watch-headline-title {
+      font-size: 18px;
+      font-weight: normal;
+      line-height: 24px;
+    }
+
+    /* Подключаем твой мастер-спрайт и вырезаем замок */
+    .yt-sprite {
+      background-image: url('yts/imgbin/www-refresh-vflXi-m8w.png'); /* Имя твоего спрайта */
+      background-repeat: no-repeat;
+      display: inline-block;
+      vertical-align: middle;
+    }
+
+    .lock-icon {
+      width: 12px;
+      height: 14px;
+      /* Подгони эти координаты под точное положение замка в твоем спрайте www-refresh-vflXi-m8w.png */
+      background-position: -200px -40px; 
+      margin-right: 4px;
+    }
+
+    .watch-title {
+      color: #111;
+      font-weight: bold;
+    }
+  </style>
+</head>
+<body>
+
+<div id="watch-headline-container">
+  <div id="watch-headline-user-info">
+    <!-- Аватарка автора -->
+  </div>
+  <div id="watch-headline-title">
+    <!-- Значок замка (private) -->
+    <span class="video-visibility-badge private" title="Private video">
+      <span class="yt-sprite lock-icon"></span>
+    </span>
+    <span id="eow-title" class="watch-title" title="Название видео">Название видео</span>
+  </div>
+  <div id="watch-actions-area">
+    <!-- Кнопки Like / Dislike / Share / Add to -->
+  </div>
+</div>
+
+</body>
+</html>

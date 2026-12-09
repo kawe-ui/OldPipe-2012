@@ -1,15 +1,4 @@
 <?php
-// ═══════════════════════════════════════════════════════════════════════════════
-//  picker_ajax.php — пикеры футера (Language / Location / Safety)
-//  ОРИГИНАЛЬНЫЕ ответы youtube.com 2012 года из web.archive
-//  (includes/pickers/*.html — captures 20121221/20130129), протокол 1:1:
-//    GET ?action_language=1&base_url=…   → {"html": …}
-//    GET ?action_country=1&base_url=…    → {"html": …}
-//    GET ?action_safetymode=1&base_url=… → {"html": …}
-//    POST ?action_update_language=1      → redirect на base_url (форма пикера)
-// ═══════════════════════════════════════════════════════════════════════════════
-
-// ─── Локальный base_url (никаких редиректов наружу) ───────────────────────────
 require_once $_SERVER['DOCUMENT_ROOT'] . '/includes/ytactions.inc.php';
 
 $input = (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') ? $_POST : $_GET;
@@ -19,7 +8,6 @@ $baseHref = ($bp['path'] ?? '/') . (isset($bp['query']) ? '?' . $bp['query'] : '
 if ($baseHref === '' || $baseHref[0] !== '/') $baseHref = '/';
 $sep = str_contains($baseHref, '?') ? '&amp;' : '?';
 
-// ─── POST формы выбора языка — просто возвращаемся назад ─────────────────────
 if (isset($_GET['action_update_language'])) {
     if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
         http_response_code(405);

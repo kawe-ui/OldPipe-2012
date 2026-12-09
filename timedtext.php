@@ -58,29 +58,49 @@ function tt_tracks(string $vid): array {
         }
     }
 
-    try {
-        $d = innertube_post_as('player',
-            ['videoId' => $vid, 'racyCheckOk' => true, 'contentCheckOk' => true],
-            ['clientName' => 'ANDROID', 'clientVersion' => '20.10.38',
-             'androidSdkVersion' => 30, 'osName' => 'Android', 'osVersion' => '11'],
-            ['User-Agent: com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip',
-             'X-YouTube-Client-Name: 3', 'X-YouTube-Client-Version: 20.10.38']);
-    } catch (\Throwable $e) {
-        error_log('timedtext.php innertube_post_as failed: ' . $e->getMessage());
-        $d = null;
-    }
-    if ($d === null || !is_array($d)) return [];
+    $clients = [
+        [
+            'client' => ['clientName' => 'ANDROID', 'clientVersion' => '20.10.38', 'androidSdkVersion' => 30, 'osName' => 'Android', 'osVersion' => '11'],
+            'headers' => ['User-Agent: com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip', 'X-YouTube-Client-Name: 3', 'X-YouTube-Client-Version: 20.10.38'],
+        ],
+        [
+            'client' => ['clientName' => 'TVHTML5', 'clientVersion' => '7.20250312.15.00', 'platform' => 'TV'],
+            'headers' => ['User-Agent: Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version', 'X-YouTube-Client-Name: 7', 'X-YouTube-Client-Version: 7.20250312.15.00'],
+        ],
+        [
+            'client' => ['clientName' => 'IOS', 'clientVersion' => '20.10.4', 'deviceMake' => 'Apple', 'deviceModel' => 'iPhone16,2', 'osName' => 'iPhone', 'osVersion' => '18.3.2.22D82'],
+            'headers' => ['User-Agent: com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)', 'X-YouTube-Client-Name: 5', 'X-YouTube-Client-Version: 20.10.4'],
+        ],
+        [
+            'client' => ['clientName' => 'WEB', 'clientVersion' => (defined('INNERTUBE_CLIENT_VER') ? INNERTUBE_CLIENT_VER : '2.20260709.01.00')],
+            'headers' => ['User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36', 'X-YouTube-Client-Name: 1', 'X-YouTube-Client-Version: ' . (defined('INNERTUBE_CLIENT_VER') ? INNERTUBE_CLIENT_VER : '2.20260709.01.00')],
+        ],
+    ];
 
     $tracks = [];
-    foreach (($d['captions']['playerCaptionsTracklistRenderer']['captionTracks'] ?? []) as $t) {
-        if (empty($t['baseUrl']) || empty($t['languageCode'])) continue;
-        $tracks[] = [
-            'baseUrl' => $t['baseUrl'],
-            'lang'    => $t['languageCode'],
-            'kind'    => $t['kind'] ?? '',
-            'name'    => $t['name']['simpleText'] ?? ($t['name']['runs'][0]['text'] ?? ''),
-            'cantran' => !empty($t['isTranslatable']),
-        ];
+    foreach ($clients as $cl) {
+        try {
+            $d = innertube_post_as('player',
+                ['videoId' => $vid, 'racyCheckOk' => true, 'contentCheckOk' => true],
+                $cl['client'], $cl['headers']);
+        } catch (\Throwable $e) {
+            error_log('timedtext.php innertube_post_as failed: ' . $e->getMessage());
+            $d = null;
+        }
+        if ($d === null || !is_array($d)) continue;
+        $cap = $d['captions']['playerCaptionsTracklistRenderer']['captionTracks'] ?? [];
+        if (!is_array($cap) || $cap === []) continue;
+        foreach ($cap as $t) {
+            if (empty($t['baseUrl']) || empty($t['languageCode'])) continue;
+            $tracks[] = [
+                'baseUrl' => $t['baseUrl'],
+                'lang'    => $t['languageCode'],
+                'kind'    => $t['kind'] ?? '',
+                'name'    => $t['name']['simpleText'] ?? ($t['name']['runs'][0]['text'] ?? ''),
+                'cantran' => !empty($t['isTranslatable']),
+            ];
+        }
+        if ($tracks !== []) break;
     }
 
     if ($cf !== false) {

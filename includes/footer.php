@@ -78,6 +78,11 @@
 
 
               </li>
+              <li>
+                <span class="yt-uix-button-text-content">
+                  Frontend developed by: Kawe :3
+                </span>
+              </li>
             </ul>
             <div id="yt-picker-language-footer" class="yt-picker" style="display: none" bis_skin_checked="1">
               <p class="yt-spinner">

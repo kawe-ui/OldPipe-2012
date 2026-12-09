@@ -464,7 +464,7 @@ $accAvatar    = default_avatar($ytAccount['avatar'] ?? '');
                </div>
                <div style="display:flex;flex-direction:column">
                   <a href="#">Change password</a>
-                  <p style="margin-top:5px;color:grey;">You will be redirected to your Aesthetiful account page</p>
+                  <p style="margin-top:5px;color:grey;">You will be redirected to your Google account page</p>
                </div>
             </div>
             <div style="margin-top:20px;display:flex;flex-direction:row;white-space:nowrap;">

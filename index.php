@@ -1,10 +1,11 @@
 <?php 
-require_once ($_SERVER['DOCUMENT_ROOT'] . '/api/home_api.php');
-require_once ($_SERVER['DOCUMENT_ROOT'] . '/includes/config.inc.php');
-require_once $_SERVER['DOCUMENT_ROOT'] . '/includes/functions.php';
 ini_set('display_errors', '1');
 ini_set('display_startup_errors', '1');
 error_reporting(E_ALL);
+require_once ($_SERVER['DOCUMENT_ROOT'] . '/api/home_api.php');
+require_once ($_SERVER['DOCUMENT_ROOT'] . '/includes/config.inc.php');
+require_once $_SERVER['DOCUMENT_ROOT'] . '/includes/functions.php';
+require_once $_SERVER['DOCUMENT_ROOT'] . '/includes/ytactions.inc.php';
 ?>
 <!DOCTYPE html>
 <html lang="en" dir="ltr">
@@ -448,6 +449,33 @@ error_reporting(E_ALL);
     .gscp_f {
       background: #000
     }
+
+    .feed-item-badges {
+      margin-top: 4px;
+      line-height: 14px;
+      font-size: 0
+    }
+
+    .yt-badge {
+      display: inline-block;
+      margin-right: 4px;
+      padding: 0 4px;
+      border: 1px solid #ccc;
+      background: #f8f8f8;
+      color: #666;
+      font-size: 10px;
+      line-height: 12px;
+      font-weight: bold;
+      text-transform: uppercase;
+      vertical-align: middle;
+      white-space: nowrap
+    }
+
+    .yt-badge-live {
+      border-color: #cc181e;
+      background: #fff;
+      color: #cc181e
+    }
   </style>
 </head>
 <!-- machid: sNW5tN3Z2SWdXaDRzUHRkVWk3YXpyTG1LUXdRLTR0TnM4Q2RrdlFJN1NtUHVjdGIyTWVEUVFR -->
@@ -508,7 +536,7 @@ error_reporting(E_ALL);
 
           <div id="ad_creative_1" class="ad-div mastad" style="z-index: 1;">
             <ins class="adsbygoogle" style="display:inline-block;width:970px;height:250px"
-              data-ad-client="ca-pub-9877643383688694" data-ad-slot="3818989330"></ins>
+              data-ad-client="ca-pub-XXXXXXXXXXXXXXXX" data-ad-slot="XXXXXXXXXX"></ins>
             <script>
               (adsbygoogle = window.adsbygoogle || []).push({});
             </script>
@@ -528,15 +556,36 @@ error_reporting(E_ALL);
                       class="yt-uix-button-content">Browse channels </span></button>
                 </div>
               </div>
-              <?php else: // гостю — приглашение войти через наш OAuth ?>
-              <div id="guide-builder-promo" bis_skin_checked="1">
+              <?php else: ?>
+              <div id="guide-builder-promo" class="signed-out">
                 <h2>
                   Sign in to add channels to your homepage
                 </h2>
                 <div id="guide-builder-promo-buttons" class="signed-out" bis_skin_checked="1">
-                  <button href="/auth/google/login?return=%2F" type="button" class=" yt-uix-button yt-uix-button-dark"
-                    onclick=";window.location.href=this.getAttribute('href');return false;" role="button"><span
-                      class="yt-uix-button-content">Sign In </span></button>
+              <?php
+                  $rawUri = (string)($_SERVER['REQUEST_URI'] ?? '/');
+                  $currentPath = (string)(parse_url($rawUri, PHP_URL_PATH) ?: '/');
+                  if ($currentPath === '' || $currentPath[0] !== '/' || str_starts_with($currentPath, '//')) {
+                      $currentPath = '/';
+                  }
+
+                  $continuePath = $continuePath ?? $currentPath;
+                  if ($continuePath === '' || $continuePath[0] !== '/' || str_starts_with($continuePath, '//')) {
+                      $continuePath = '/';
+                  }
+
+                  $continueUrl = 'https://www.youtube.com' . $continuePath;
+                  $googleLoginUrl = 'https://accounts.google.com/ServiceLogin?' . http_build_query([
+                      'service'  => 'youtube',
+                      'continue' => $continueUrl,
+                  ], '', '&', PHP_QUERY_RFC3986);
+                  ?>
+                  <button type="button"
+                          class="yt-uix-button yt-uix-button-dark"
+                          data-href="<?= htmlspecialchars($googleLoginUrl, ENT_QUOTES, 'UTF-8') ?>"
+                          onclick="window.location.href=this.getAttribute('data-href');">
+                      <span class="yt-uix-button-content">Sign in</span>
+                  </button>
                 </div>
               </div>
               <?php endif; ?>
@@ -594,6 +643,32 @@ error_reporting(E_ALL);
                         </span>
                       </a>
                     </li>
+<?php
+  $ytGuideSubs = [];
+  if (!empty($ytLoggedIn) && function_exists('yt_get_subscriptions')) {
+      $ytGuideSubs = yt_get_subscriptions(20);
+  }
+  foreach ($ytGuideSubs as $sub):
+      $sid    = htmlspecialchars($sub['id'] ?? '', ENT_QUOTES, 'UTF-8');
+      $sfeed  = htmlspecialchars($sub['feed'] ?? substr((string)($sub['id'] ?? ''), 2), ENT_QUOTES, 'UTF-8');
+      $stitle = htmlspecialchars($sub['title'] ?? '', ENT_QUOTES, 'UTF-8');
+      $savatar = htmlspecialchars($sub['avatar'] ?? '/dynamic/pfp/default.png', ENT_QUOTES, 'UTF-8');
+?>
+                    <li class="guide-item-container hideable">
+                      <a class="guide-item" data-feed-name="<?php echo $sfeed ?>" data-feed-type="user" title="<?php echo $stitle ?>">
+                        <span class="thumb">
+                          <span class="video-thumb ux-thumb yt-thumb-square-28">
+                            <span class="yt-thumb-clip">
+                              <span class="yt-thumb-clip-inner">
+                                <img src="<?php echo $savatar ?>" alt="<?php echo $stitle ?>" width="28" onerror="this.onerror=null;this.src='/dynamic/pfp/default.png'"><span class="vertical-align"></span>
+                              </span>
+                            </span>
+                          </span>
+                        </span>
+                        <span class="display-name"><?php echo $stitle ?></span>
+                      </a>
+                    </li>
+<?php endforeach; ?>
                   </ul>
                   <div class="guide-item-container">
                     <span class="guide-item guide-item-fake guide-item-action">
@@ -899,7 +974,7 @@ error_reporting(E_ALL);
                     </span><span class="stat">by <span class="yt-user-name" dir="ltr">
                         <?php echo htmlspecialchars($sv['author']) ?>
                       </span></span><span class="stat view-count"><span class="viewcount">
-                        <?php echo htmlspecialchars($sv['views']) ?> views
+                        <?php echo htmlspecialchars($sv['views']) ?>
                       </span></span></a></li>
                 <?php endforeach; ?>
               </ul>
@@ -961,8 +1036,7 @@ error_reporting(E_ALL);
                                       <img src="/yts/img/pixel-vfl3z5WfW.gif"
                                         alt="<?php echo htmlspecialchars($fi['author']) ?>"
                                         data-thumb="<?php echo htmlspecialchars($fi['authorAvatar'] ?? '') ?>"
-                                        width="28">
-                                      <span class="vertical-align"></span></span></span></span>
+                                        width="28"><span class="vertical-align"></span></span></span></span>
                               </span>
                             </a>
                           </div>
@@ -1042,6 +1116,13 @@ error_reporting(E_ALL);
                                     <p>
                                       <?= htmlspecialchars($fi['description']) ?>
                                     </p>
+                                  </div>
+                                  <?php endif; ?>
+                                  <?php if (!empty($fi['badges'])): ?>
+                                  <div class="feed-item-badges">
+                                    <?php foreach ($fi['badges'] as $badge): ?>
+                                    <span class="<?= htmlspecialchars($badge['class'], ENT_QUOTES, 'UTF-8') ?>"><?= htmlspecialchars($badge['text'], ENT_QUOTES, 'UTF-8') ?></span>
+                                    <?php endforeach; ?>
                                   </div>
                                   <?php endif; ?>
                                 </div>

@@ -1,37 +1,62 @@
 <?php
+/**
+ * /embed/{id} and /embed?v=ID — full-frame player for oEmbed / iframes.
+ */
+declare(strict_types=1);
+
 $video_id = trim((string)($_GET['id'] ?? $_GET['v'] ?? ''));
+
+if ($video_id === '' && !empty($_SERVER['PATH_INFO'])) {
+    if (preg_match('~/([A-Za-z0-9_-]{11})/?$~', (string)$_SERVER['PATH_INFO'], $m)) {
+        $video_id = $m[1];
+    }
+}
+if ($video_id === '' && !empty($_SERVER['REQUEST_URI'])) {
+    if (preg_match('~/embed/([A-Za-z0-9_-]{11})(?:[/?#]|$)~', (string)$_SERVER['REQUEST_URI'], $m)) {
+        $video_id = $m[1];
+    }
+}
+
 if ($video_id === '' || !preg_match('/^[A-Za-z0-9_-]{11}$/', $video_id)) {
     http_response_code(404);
+    header('Content-Type: text/plain; charset=utf-8');
     echo 'Video not found';
     exit;
 }
 
 require_once $_SERVER['DOCUMENT_ROOT'] . '/api/embed.php';
-require_once $_SERVER['DOCUMENT_ROOT'] . '/includes/ytactions.inc.php';
 
-if (empty($videoTitle) && empty($ytPlayerConfig)) {
+if (empty($videoTitle) || empty($ytPlayerConfig)) {
     http_response_code(404);
+    header('Content-Type: text/plain; charset=utf-8');
     echo 'Video unavailable';
     exit;
 }
 
-$videoCategory = $videoCategory ?? '';
-$pageTitle = htmlspecialchars($videoTitle ?? 'YouTube', ENT_QUOTES, 'UTF-8');
+$jsonFlags = JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT;
+$pageTitle = htmlspecialchars((string)$videoTitle, ENT_QUOTES, 'UTF-8');
+$fallbackHtml = !empty($swfEmbedHtml)
+    ? $swfEmbedHtml
+    : '<div style="color:#fff;padding:20px;font:14px Arial">Player failed to load.</div>';
+
+header_remove('X-Frame-Options');
+header('Content-Security-Policy: frame-ancestors *');
+header('Access-Control-Allow-Origin: *');
 ?>
 <!DOCTYPE html>
 <html lang="en" dir="ltr">
 <head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title><?php echo $pageTitle ?> - YouTube</title>
   <link rel="stylesheet" href="/yts/cssbin/www-embed-vflqnQAF6.css">
-  <link rel="canonical" href="/watch?v=<?php echo htmlspecialchars($video_id) ?>">
+  <link rel="canonical" href="/watch?v=<?php echo htmlspecialchars($video_id, ENT_QUOTES, 'UTF-8') ?>">
   <style>
     html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; overflow: hidden; }
     #player, #player.full-frame { position: absolute; inset: 0; width: 100%; height: 100%; }
-    @-o-viewport { width: device-width; }
-    @-moz-viewport { width: device-width; }
-    @-ms-viewport { width: device-width; }
-    @-webkit-viewport { width: device-width; }
-    @viewport { width: device-width; }
+    #movie_player, #player video, #player object, #player embed {
+      position: absolute !important; inset: 0 !important; width: 100% !important; height: 100% !important;
+    }
   </style>
 </head>
 <body id="" class="date-20120508 en_US ltr ytg-old-clearfix" dir="ltr">
@@ -51,7 +76,7 @@ yt.setConfig({
   'IS_OPERA_MINI': false
 });
 yt.setConfig({
-  'PLAYER_CONFIG': <?php echo json_encode($ytPlayerConfig ?? new stdClass(), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) ?>,
+  'PLAYER_CONFIG': <?php echo json_encode($ytPlayerConfig, $jsonFlags) ?>,
   'EMBED_HTML_TEMPLATE': "\u003ciframe width=\"__width__\" height=\"__height__\" src=\"__url__\" frameborder=\"0\" allowfullscreen\u003e\u003c\/iframe\u003e",
   'EMBED_HTML_URL': "/embed/__videoid__"
 });
@@ -74,14 +99,7 @@ yt.setMsg('FRESCA_STAND_BY_MESSAGE', "Please stand by.");
 try {
   yt.embed.writeEmbed();
 } catch (e) {
-  document.getElementById('player').innerHTML = <?php
-    // fallback: прямой embed SWF/HTML5 из api
-    if (!empty($swfEmbedHtml)) {
-      echo json_encode($swfEmbedHtml, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
-    } else {
-      echo json_encode('<div style="color:#fff;padding:20px;font:14px Arial">Player failed to load.</div>');
-    }
-  ?>;
+  document.getElementById('player').innerHTML = <?php echo json_encode($fallbackHtml, $jsonFlags) ?>;
 }
 </script>
 </body>

@@ -1,37 +1,80 @@
 <?php
 /**
- * guide_ajax.php — ленты гайда 2012
- * Auth: auth.inc.php + ytactions.inc.php (SAPISID → yt_innertube_authed), как Rehike.
+ * guide_ajax.php — ленты гайда 2012 (исправленная версия)
+ * Защита от HTML-мусора в JSON-ответе.
  */
-if (session_status() === PHP_SESSION_NONE) {
-    @session_start();
+
+// --- защита от HTML в ответе ---
+ini_set('display_errors', '0');
+ini_set('display_startup_errors', '0');
+error_reporting(E_ALL); // в лог пишем, на экран — нет
+
+if (ob_get_level() === 0) {
+    ob_start();
 }
+
+// session_start() здесь убран: он создавал сессию PHPSESSID раньше, чем session.inc.php создаёт YT2012SESS.
+// Из-за конфликта имён yt_session_start() возвращал false, и в этом скрипте не были видны ни выбранный
+// аккаунт (authuser), ни вход через Google. Плюс сессия блокировала параллельные запросы страницы.
 
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-cache');
 
-$ytAccount = null;
+$ytAccount     = null;
 $ytAccessToken = '';
-$ytLoggedIn = false;
-$oldera = true;
-$__ga_done = false;
+$ytLoggedIn    = false;
+$oldera        = true;
+$__ga_done     = false;
+
+/**
+ * Финальный страховщик: если что-то пошло не так и JSON не был отдан —
+ * отдаём безопасный JSON вместо HTML.
+ */
+function _ga_dbg(string $m): string {
+    $local = in_array($_SERVER['REMOTE_ADDR'] ?? '', ['127.0.0.1', '::1'], true);
+    return $local && $m !== '' ? ' [' . htmlspecialchars($m, ENT_QUOTES, 'UTF-8') . ']' : '';
+}
 
 register_shutdown_function(static function () {
-    if (!empty($GLOBALS['__ga_done'])) return;
+    $out = '';
+    while (ob_get_level() > 0) {
+        $out = ob_get_clean() . $out;
+    }
+
+    // Уже отдали нормальный JSON
+    if (!empty($GLOBALS['__ga_done'])) {
+        // на всякий случай выводим то, что накопилось (должно быть JSON)
+        if ($out !== '' && $out !== false) {
+            echo $out;
+        }
+        return;
+    }
+
     $err = error_get_last();
-    if ($err === null) return;
-    if (!in_array($err['type'], [E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR], true)) return;
+    $isFatal = $err && in_array($err['type'], [E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR], true);
+
     if (!headers_sent()) {
         header('Content-Type: application/json; charset=utf-8');
         http_response_code(200);
     }
+
+    // Если в буфере уже чистый JSON — отдаём его
+    $trimmed = is_string($out) ? ltrim($out) : '';
+    if ($trimmed !== '' && ($trimmed[0] === '{' || $trimmed[0] === '[')) {
+        echo $out;
+        return;
+    }
+
     echo json_encode([
         'feed_html' => '<div class="feed-header no-metadata"><div class="feed-header-details"><h2>From YouTube</h2></div></div>'
             . '<div class="feed-container"><div class="feed-page"><p class="feed-message">'
-            . 'We were unable to complete the request, please try again later.</p></div></div>',
-        'error' => $err['message'] ?? 'fatal',
-        'file'  => isset($err['file']) ? basename((string)$err['file']) : '',
-        'line'  => $err['line'] ?? 0,
+            . 'We were unable to complete the request, please try again later.'
+            . _ga_dbg($isFatal ? ($err['message'] ?? 'fatal') . ' @ ' . basename((string)($err['file'] ?? '')) . ':' . ($err['line'] ?? 0) : 'non-json output: ' . mb_substr(strip_tags((string)$out), 0, 200))
+            . '</p></div></div>',
+        'error'       => $isFatal ? ($err['message'] ?? 'fatal') : 'non-json output intercepted',
+        'file'        => $isFatal && isset($err['file']) ? basename((string)$err['file']) : '',
+        'line'        => $isFatal ? ($err['line'] ?? 0) : 0,
+        'raw_preview' => is_string($out) ? mb_substr($out, 0, 300) : '',
     ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
 });
 
@@ -129,6 +172,8 @@ foreach (['action_dismiss_video', 'action_dismiss_channel', 'action_dismiss_item
     if (isset($req[$a])) {
         $__ga_done = true;
         $GLOBALS['__ga_done'] = true;
+        // очищаем буфер и отдаём чистый JSON
+        while (ob_get_level() > 0) { ob_end_clean(); }
         echo json_encode(['success' => 1]);
         exit;
     }
@@ -227,7 +272,6 @@ function _ga_parse_lockup(array $lv): ?array {
         }
     }
 
-    // Avatar канала из lockup (разные варианты разметки 2024–2026)
     $avatar = '';
     $imgCandidates = [
         $md['image']['decoratedAvatarViewModel']['avatar']['avatarViewModel']['image']['sources'] ?? null,
@@ -241,7 +285,6 @@ function _ga_parse_lockup(array $lv): ?array {
             if ($avatar !== '') break;
         }
     }
-    // Иногда аватар лежит в contentMetadata / leading image
     if ($avatar === '') {
         $avatar = best_thumb($md['image']['decoratedAvatarViewModel']['avatar']['avatarViewModel']['image']['sources'] ?? []);
     }
@@ -273,6 +316,7 @@ function _ga_collect(array $node, array &$out, int $depth = 0): void {
         switch ($key) {
             case 'videoRenderer':
             case 'gridVideoRenderer':
+            case 'playlistVideoRenderer':
                 $p = _ga_parse_video($value);
                 if ($p !== null) $out[] = $p;
                 break;
@@ -295,7 +339,6 @@ function _ga_collect(array $node, array &$out, int $depth = 0): void {
     }
 }
 
-/** Есть ли SAPISID (Rehike-style) */
 function _ga_can_auth(): bool {
     if (function_exists('yt_should_auth') && yt_should_auth()) return true;
     return !empty($_COOKIE['SAPISID']) || !empty($_COOKIE['__Secure-3PAPISID']);
@@ -315,10 +358,6 @@ function _ga_videos_from_browse(string $browseId, string $params = ''): array {
     return $out;
 }
 
-/**
- * Авторизованный browse: yt_innertube_authed (SAPISID из $_COOKIE).
- * Fallback — обычный innertube_post.
- */
 function _ga_videos_from_browse_auth(string $browseId, string $params = ''): array {
     $out = [];
     $payload = ['browseId' => $browseId];
@@ -338,10 +377,6 @@ function _ga_videos_from_browse_auth(string $browseId, string $params = ''): arr
     return $out;
 }
 
-/**
- * Кэш аватарок каналов (файл, 24ч) + дозаполнение пустых authorAvatar по authorId.
- * Нужно для FEsubscriptions / likes / history и т.п., где InnerTube часто не кладёт аватар.
- */
 function _ga_avatar_cache_get(string $channelId): string {
     static $mem = [];
     if (isset($mem[$channelId])) return $mem[$channelId];
@@ -377,7 +412,6 @@ function _ga_fetch_channel_avatar(string $channelId): string {
         if (!is_array($raw)) return '';
         $url = best_thumb($raw['metadata']['channelMetadataRenderer']['avatar']['thumbnails'] ?? []);
         if ($url === '') {
-            // pageHeaderViewModel
             $ph = null;
             $stack = [$raw];
             $d = 0;
@@ -401,7 +435,6 @@ function _ga_fetch_channel_avatar(string $channelId): string {
     return '';
 }
 
-/** Дозаполнить authorAvatar для видео без аватарки (макс. $limit уникальных каналов) */
 function _ga_fill_avatars(array &$videos, int $limit = 25): void {
     $need = [];
     foreach ($videos as $i => $v) {
@@ -420,7 +453,6 @@ function _ga_fill_avatars(array &$videos, int $limit = 25): void {
         foreach ($indexes as $i) {
             $videos[$i]['authorAvatar'] = $url;
         }
-        // остальные видео с тем же authorId
         foreach ($videos as $j => $v) {
             if (($v['authorId'] ?? '') === $cid && trim((string)($v['authorAvatar'] ?? '')) === '') {
                 $videos[$j]['authorAvatar'] = $url;
@@ -449,13 +481,47 @@ $feedTitle = 'From YouTube';
 $feedKey   = 'youtube';
 $videos    = [];
 
+/** Лента канала (клик по подписке в сайдбаре). Возвращает [videos, title]. */
+function _ga_channel_feed(string $uid): array {
+    $uid = trim($uid);
+    $browseId = (strpos($uid, 'UC') === 0) ? $uid : 'UC' . $uid;
+    if (!preg_match('/^UC[A-Za-z0-9_-]{22}$/', $browseId)) return [[], 'Channel'];
+
+    // вкладка "Videos"; запросы идут с куками аккаунта (как и остальные личные ленты)
+    $videos = _ga_videos_from_browse_auth($browseId, 'EgZ2aWRlb3PyBgQKAjoA');
+    if (empty($videos)) $videos = _ga_videos_from_browse_auth($browseId, 'EgZ2aWRlb3M%3D');
+    if (empty($videos)) $videos = _ga_videos_from_browse_auth($browseId);
+
+    $title = !empty($videos[0]['author']) ? $videos[0]['author'] : 'Channel';
+    $meta = null;
+    try {
+        if (function_exists('yt_innertube_authed') && _ga_can_auth()) $meta = yt_innertube_authed('browse', ['browseId' => $browseId]);
+        if (!is_array($meta) && function_exists('innertube_post')) $meta = innertube_post('browse', ['browseId' => $browseId]);
+    } catch (Throwable $e) {
+        error_log('guide_ajax channel meta: ' . $e->getMessage());
+    }
+    if (is_array($meta)) {
+        $t = $meta['metadata']['channelMetadataRenderer']['title'] ?? '';
+        if ($t !== '') $title = $t;
+        $av = best_thumb($meta['metadata']['channelMetadataRenderer']['avatar']['thumbnails'] ?? []);
+        foreach ($videos as &$v) {
+            if (($v['author'] ?? '') === '') { $v['author'] = $title; }
+            if (($v['authorId'] ?? '') === '') { $v['authorId'] = $browseId; }
+            if (($v['authorAvatar'] ?? '') === '' && $av !== '') $v['authorAvatar'] = $av;
+        }
+        unset($v);
+    }
+    return [$videos, $title];
+}
+
 if (isset($req['action_load_main_feed'])) {
     $videos = _ga_videos_from_browse('FEwhat_to_watch');
     if (empty($videos)) $videos = _ga_videos_from_search('popular videos');
     $feedTitle = 'From YouTube';
 
 } elseif (isset($req['action_load_system_feed']) || isset($req['action_load_personal_feed']) || isset($req['action_load_social_feed'])) {
-    $feedKey = strtolower(trim($req['feed_name'] ?? 'youtube'));
+    $feedRaw = trim((string)($req['feed_name'] ?? 'youtube'));   // id канала регистрозависим - не приводим к нижнему
+    $feedKey = strtolower($feedRaw);
 
     switch ($feedKey) {
         case 'trending':
@@ -466,7 +532,6 @@ if (isset($req['action_load_main_feed'])) {
 
         case 'subscriptions':
         case 'all':
-            // Реальный API подписок (нужен SAPISID в cookies — прокси www.youtube.com)
             $videos = _ga_videos_from_browse_auth('FEsubscriptions');
             $feedTitle = 'Subscriptions';
             break;
@@ -491,7 +556,6 @@ if (isset($req['action_load_main_feed'])) {
 
         case 'uploads':
             $feedTitle = 'Videos';
-            // channelId из auth.inc (cookie/OAuth) — оба ключа на всякий
             $cid = '';
             $accName = '';
             $accAvatar = '';
@@ -501,7 +565,6 @@ if (isset($req['action_load_main_feed'])) {
                 $accAvatar = (string)($ytAccount['avatar'] ?? ($ytAccount['channel_avatar'] ?? ($ytAccount['photo'] ?? '')));
             }
             if ($cid !== '' && preg_match('/^UC[A-Za-z0-9_-]{22}$/', $cid)) {
-                // вкладка Videos канала (params EgZ2aWRlb3M…)
                 $videos = _ga_videos_from_browse_auth($cid, 'EgZ2aWRlb3PyBgQKAjoA');
                 if (empty($videos)) {
                     $videos = _ga_videos_from_browse_auth($cid, 'EgZ2aWRlb3M%3D');
@@ -509,9 +572,7 @@ if (isset($req['action_load_main_feed'])) {
                 if (empty($videos)) {
                     $videos = _ga_videos_from_browse_auth($cid);
                 }
-                // На вкладке канала InnerTube часто НЕ отдаёт author/avatar на каждом видео
                 if (!empty($videos)) {
-                    // имя канала из browse metadata если нужно
                     if ($accName === '' && function_exists('innertube_post')) {
                         $meta = innertube_post('browse', ['browseId' => $cid]);
                         if (is_array($meta)) {
@@ -534,7 +595,7 @@ if (isset($req['action_load_main_feed'])) {
 
         case 'likes':
             $feedTitle = 'Likes';
-            $videos = _ga_videos_from_browse_auth('FElikes');
+            $videos = _ga_videos_from_browse_auth('VLLL');
             break;
 
         case 'history':
@@ -544,11 +605,17 @@ if (isset($req['action_load_main_feed'])) {
 
         case 'watch_later':
             $feedTitle = 'Watch Later';
-            $videos = _ga_videos_from_browse_auth('WL');
+            $videos = _ga_videos_from_browse_auth('VLWL');
             break;
 
         case 'youtube':
         default:
+            // feed_name может быть id канала подписки (UC... или 22 символа без UC)
+            if (preg_match('/^(UC)?[A-Za-z0-9_-]{22}$/', $feedRaw) && !in_array($feedKey, ['youtube'], true)) {
+                [$videos, $feedTitle] = _ga_channel_feed($feedRaw);
+                $feedKey = 'user';
+                break;
+            }
             $videos = _ga_videos_from_search('popular videos' . ($oldera ? ' before:2012' : ''));
             if (empty($videos)) $videos = _ga_videos_from_search('popular videos');
             $feedTitle = ($feedKey === 'youtube') ? 'From YouTube' : ucfirst($feedKey);
@@ -572,26 +639,9 @@ if (isset($req['action_load_main_feed'])) {
     if (empty($videos)) $videos = _ga_videos_from_search($q);
 
 } elseif (isset($req['action_load_user_feed']) || isset($req['action_load_browse_feed'])) {
-    $uid = trim($req['user_id'] ?? ($req['browse_channel_id'] ?? ''));
-    $browseId = (strpos($uid, 'UC') === 0) ? $uid : 'UC' . $uid;
+    $uid = trim((string)($req['user_id'] ?? ($req['browse_channel_id'] ?? '')));
     $feedKey = 'user';
-    if (preg_match('/^UC[A-Za-z0-9_-]{22}$/', $browseId)) {
-        $videos = _ga_videos_from_browse($browseId, 'EgZ2aWRlb3PyBgQKAjoA');
-        $feedTitle = !empty($videos[0]['author']) ? $videos[0]['author'] : 'Channel';
-        if (function_exists('innertube_post')) {
-            $chanMeta = innertube_post('browse', ['browseId' => $browseId]);
-            if ($chanMeta !== null) {
-                $t = $chanMeta['metadata']['channelMetadataRenderer']['title'] ?? '';
-                if ($t !== '') $feedTitle = $t;
-                $av = best_thumb($chanMeta['metadata']['channelMetadataRenderer']['avatar']['thumbnails'] ?? []);
-                foreach ($videos as &$v) {
-                    if ($v['author'] === '') { $v['author'] = $feedTitle; $v['authorId'] = $browseId; }
-                    if ($v['authorAvatar'] === '' && $av !== '') $v['authorAvatar'] = $av;
-                }
-                unset($v);
-            }
-        }
-    }
+    [$videos, $feedTitle] = _ga_channel_feed($uid);
 } else {
     $videos = _ga_videos_from_search('popular videos');
 }
@@ -627,8 +677,7 @@ function _ga_render_feed(string $feedTitle, string $feedKey, array $videos): str
           <div class="feed-author-bubble-container">
 <a href="/channel/{$chan}?feature=g-logo-xit" class="feed-author-bubble">  <span class="feed-item-author">
       <span class="video-thumb ux-thumb yt-thumb-square-28"><span class="yt-thumb-clip"><span class="yt-thumb-clip-inner">
-        <img src="{$avatar}" alt="{$author}" data-thumb="{$avatar}" width="28" onerror="this.onerror=null;this.src='/dynamic/pfp/default.png'">
-        <span class="vertical-align"></span></span></span></span>
+        <img src="{$avatar}" alt="{$author}" data-thumb="{$avatar}" width="28" onerror="this.onerror=null;this.src='/dynamic/pfp/default.png'"><span class="vertical-align"></span></span></span></span>
   </span>
 </a>  </div>
     <div class="feed-item-main">
@@ -693,7 +742,6 @@ HTML;
 HTML;
 }
 
-// Дозаполняем аватары для личных/подписочных лент
 if (!empty($videos) && in_array($feedKey, [
     'subscriptions', 'all', 'social', 'social_all',
     'likes', 'history', 'watch_later', 'uploads',
@@ -701,8 +749,14 @@ if (!empty($videos) && in_array($feedKey, [
     _ga_fill_avatars($videos, 30);
 }
 
+// Помечаем, что JSON будет отдан штатно
 $GLOBALS['__ga_done'] = true;
 $__ga_done = true;
+
+// Очищаем буфер перед финальным выводом
+while (ob_get_level() > 0) {
+    ob_end_clean();
+}
 
 if (empty($videos)) {
     $msg = 'No videos found.';
@@ -732,10 +786,17 @@ echo json_encode([
     error_log('guide_ajax error: ' . $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine());
     http_response_code(200);
     $GLOBALS['__ga_done'] = true;
+
+    while (ob_get_level() > 0) {
+        ob_end_clean();
+    }
+
     echo json_encode([
         'feed_html' => '<div class="feed-header no-metadata"><div class="feed-header-details"><h2>From YouTube</h2></div></div>'
             . '<div class="feed-container"><div class="feed-page"><p class="feed-message">'
-            . 'We were unable to complete the request, please try again later.</p></div></div>',
+            . 'We were unable to complete the request, please try again later.'
+            . _ga_dbg($e->getMessage() . ' @ ' . basename($e->getFile()) . ':' . $e->getLine())
+            . '</p></div></div>',
         'error' => $e->getMessage(),
         'file'  => basename($e->getFile()),
         'line'  => $e->getLine(),

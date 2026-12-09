@@ -1,120 +1,124 @@
 <?php
-// ═══════════════════════════════════════════════════════════════════════════════
-//  auth.inc.php — определение входа по куки, как в Rehike (modules/Rehike/Signin)
-//
-//  Идея та же, что там: страница работает под доменом www.youtube.com (у нас —
-//  через Fiddler, у Rehike — через прямой деплой), поэтому браузер сам присылает
-//  настоящие куки аккаунта в каждом запросе. Логин отдельным шагом не нужен —
-//  «залогинен» определяется присутствием куки SAPISID на каждой загрузке
-//  страницы (AuthManager::determineShouldAuth в оригинале).
-//
-//  Источник данных аккаунта — /getAccountSwitcherEndpoint, тот же первостатейный
-//  (не InnerTube) эндпоинт, что использует Rehike (Signin/AuthManager.php,
-//  requestSigninData). Ответ — JSON с XSSI-префixом )]}' и структурой, разобранной
-//  1:1 по Signin/Switcher.php.
-//
-//  Google OAuth удалён: это ЕДИНСТВЕННЫЙ путь входа. На голом localhost кук
-//  youtube.com не бывает, поэтому там сайт всегда в состоянии «гость».
-// ═══════════════════════════════════════════════════════════════════════════════
 
 require_once(__DIR__ . '/config.inc.php');
 require_once(__DIR__ . '/session.inc.php');
+require_once(__DIR__ . '/cookie_auth.inc.php');
+require_once(__DIR__ . '/auth_bridge.inc.php');
 
-const YT_AUTH_ORIGIN = 'https://www.youtube.com';
-
-/**
- * Эпохально-корректная ссылка «Sign in» — та же, что в статичной разметке 2012:
- * настоящий accounts.google.com/ServiceLogin с continue на www.youtube.com/signin.
- * Под Fiddler'ом www.youtube.com — это наш сервер, так что после входа Google
- * вернёт человека на локальный /signin (см. signin.php) уже с куками аккаунта.
- * $next — локальный путь, куда вернуться после входа.
- */
 function yt_signin_url(string $next = '/'): string {
-    if ($next === '' || $next[0] !== '/' || str_starts_with($next, '//')) $next = '/';
-    $continue = 'https://www.youtube.com/signin?' . http_build_query([
-        'action_handle_signin' => 'true',
-        'nomobiletemp'         => '1',
-        'hl'                   => 'en_US',
-        'next'                 => $next,
-    ]);
-    return 'https://accounts.google.com/ServiceLogin?' . http_build_query([
-        'passive'  => 'true',
-        'continue' => $continue,
-        'uilel'    => '3',
-        'hl'       => 'en_US',
-        'service'  => 'youtube',
-    ]);
+    if ($next === '' || $next[0] !== '/' || str_starts_with($next, '//')) {
+        $next = '/';
+    }
+
+    return '/oauth/start.php?' . http_build_query([
+        'continue' => $next,
+    ], '', '&', PHP_QUERY_RFC3986);
 }
 
-/**
- * «Sign in to another account…» — добавляет ещё одну сессию рядом с уже
- * залогиненными (authuser=-1 просит Google предложить выбор/новый вход),
- * возвращает на $next, а не на зашитую страницу. Тот же принцип, что и в
- * yt_signin_url(), только AddSession вместо ServiceLogin.
- */
 function yt_add_session_url(string $next = '/'): string {
-    if ($next === '' || $next[0] !== '/' || str_starts_with($next, '//')) $next = '/';
-    $continue = 'https://www.youtube.com/signin?' . http_build_query([
-        'action_handle_signin' => 'true',
-        'authuser'             => '-1',
-        'hl'                   => 'en_US',
-        'next'                 => $next,
-        'nomobiletemp'         => '1',
-    ]);
-    return 'https://accounts.google.com/AddSession?' . http_build_query([
-        'passive'  => 'false',
-        'continue' => $continue,
-        'uilel'    => '0',
-        'service'  => 'youtube',
-        'hl'       => 'en_US',
-    ]);
+    return yt_signin_url($next);
 }
 
-/** Залогинен ли пользователь (по кукам YouTube, проброшенным через Fiddler) */
-function yt_is_logged_in(): bool {
-    return yt_account_info() !== null;
+function yt_on_behalf_of_user(): string {
+    static $cached = null;
+    if ($cached !== null) return $cached;
+
+    if (!yt_should_auth()) return $cached = '';
+
+    
+    if (function_exists('yt_account_info')) {
+        
+        
+    }
+
+    $raw = yt_switcher_raw_cached(yt_authuser_explicit());
+    if ($raw === null) return $cached = '';
+    $acct = yt_parse_switcher_response($raw);
+    if ($acct === null) return $cached = '';
+
+    
+    $selected = null;
+    foreach ($acct['accounts'] ?? [] as $ch) {
+        if (!empty($ch['selected'])) { $selected = $ch; break; }
+    }
+    if ($selected === null) $selected = $acct['accounts'][0] ?? null;
+    if ($selected === null) return $cached = '';
+
+    $pageId = (string)($selected['gaiaId'] ?? '');
+    
+    
+    return $cached = $pageId;
 }
 
-/** Сериализует $_COOKIE в HTTP-заголовок Cookie — как Network::getCurrentRequestCookie() */
-function yt_current_request_cookie(): string {
-    if (empty($_COOKIE)) return '';
-    $out = '';
-    foreach ($_COOKIE as $k => $v) $out .= $k . '=' . $v . '; ';
-    return $out;
+function yt_authuser_from_switcher(): ?string {
+    try {
+        $raw = yt_switcher_raw_cached();
+        if ($raw === null || $raw === '') return null;
+        $acct = yt_parse_switcher_response($raw);
+        if ($acct === null) return null;
+
+        $selected = null;
+        foreach ($acct['accounts'] ?? [] as $ch) {
+            if (!empty($ch['selected'])) { $selected = $ch; break; }
+        }
+        if ($selected === null) {
+            $selected = $acct['accounts'][0] ?? null;
+        }
+        if ($selected === null) return null;
+
+        $url = (string)($selected['switchUrl'] ?? '');
+        if ($url !== '' && preg_match('/[?&]authuser=(\d{1,2})/', $url, $m)) {
+            return (string)(int)$m[1];
+        }
+
+        $emails = [];
+        $idx = 0;
+        foreach ($acct['accounts'] ?? [] as $ch) {
+            $em = (string)($ch['groupEmail'] ?? '');
+            if ($em === '') $em = (string)($acct['email'] ?? 'primary');
+            if (!isset($emails[$em])) $emails[$em] = count($emails);
+            if (!empty($ch['selected'])) {
+                $idx = $emails[$em];
+                break;
+            }
+        }
+        return (string)$idx;
+    } catch (Throwable $e) {
+        error_log('[yt-auth] authuser_from_switcher: ' . $e->getMessage());
+        return null;
+    }
 }
 
-/** determineShouldAuth(): наличие SAPISID — единственный критерий «залогинен» */
-function yt_should_auth(): bool {
-    return isset($_COOKIE['SAPISID']) && $_COOKIE['SAPISID'] !== '';
-}
 
-/** getAuthHeader(): подпись SAPISIDHASH для InnerTube-запросов от имени юзера */
-function yt_sapisid_hash(string $origin = YT_AUTH_ORIGIN): string {
-    $sapisid = $_COOKIE['SAPISID'] ?? '';
-    $ts = time();
-    return 'SAPISIDHASH ' . $ts . '_' . sha1($ts . ' ' . $sapisid . ' ' . $origin);
-}
-
-/** useAuthService(): заголовки для авторизованного InnerTube-запроса */
-function yt_auth_headers(): array {
-    if (!yt_should_auth()) return [];
-    return [
-        'Authorization: ' . yt_sapisid_hash(),
-        'Origin: '        . YT_AUTH_ORIGIN,
-        'Cookie: '        . yt_current_request_cookie(),
-    ];
-}
-
-/** Первостатейный (не InnerTube) запрос к youtube.com с прокинутыми куками */
-function yt_first_party_request(string $url): ?string {
-    $ch = curl_init($url);
+function yt_first_party_request(string $url, ?string $authuser = null): ?string {
+    // Без authuser YouTube всегда отвечает от имени аккаунта браузера по умолчанию (основного):
+    // из-за этого в шапке показывался основной аккаунт, а не выбранный.
+    if ($authuser !== null && preg_match('/^\d{1,2}$/', $authuser)) {
+        $url .= (strpos($url, '?') === false ? '?' : '&') . 'authuser=' . $authuser;
+    }
+    try {
+        $ch = yt_curl_init_secure($url, 'www.youtube.com');
+    } catch (Throwable $e) {
+        error_log('[yt-auth] upstream initialization failed: ' . $e->getMessage());
+        return null;
+    }
+    $headers = ['Cookie: ' . yt_current_request_cookie()];
+    if ($authuser !== null) {
+        $hash = yt_sapisid_hash();
+        if ($hash !== '') {
+            $headers[] = 'Authorization: ' . $hash;
+            $headers[] = 'Origin: ' . YT_AUTH_ORIGIN;
+            $headers[] = 'X-Origin: ' . YT_AUTH_ORIGIN;
+        }
+        $headers[] = 'X-Goog-AuthUser: ' . $authuser;
+    }
     curl_setopt_array($ch, [
         CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_FOLLOWLOCATION => true,
+        CURLOPT_FOLLOWLOCATION => false,
         CURLOPT_TIMEOUT        => 12,
         CURLOPT_CONNECTTIMEOUT => 5,
         CURLOPT_USERAGENT      => $_SERVER['HTTP_USER_AGENT'] ?? 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-        CURLOPT_HTTPHEADER     => ['Cookie: ' . yt_current_request_cookie()],
+        CURLOPT_HTTPHEADER     => $headers,
     ]);
     yt_curl_ssl_opts($ch);
     yt_curl_proxy_opts($ch);
@@ -123,7 +127,15 @@ function yt_first_party_request(string $url): ?string {
     return ($body === false || $code !== 200) ? null : $body;
 }
 
-/** accountItem() — разбор одного элемента переключателя аккаунтов */
+/** $authuser = null: аккаунт по умолчанию (нужно для автоопределения), иначе - выбранный. */
+function yt_switcher_raw_cached(?string $authuser = null): ?string {
+    static $cache = [];
+    $k = $authuser ?? '-';
+    if (array_key_exists($k, $cache)) return $cache[$k];
+    if (!yt_should_auth()) return $cache[$k] = null;
+    return $cache[$k] = yt_first_party_request(YT_AUTH_ORIGIN . '/getAccountSwitcherEndpoint', $authuser);
+}
+
 function _yt_switcher_account_item(array $account, string $groupEmail = ''): array {
     $gaiaId = '';
     $clientCacheKey = '';
@@ -133,16 +145,16 @@ function _yt_switcher_account_item(array $account, string $groupEmail = ''): arr
         if (isset($token['offlineCacheKeyToken']['clientCacheKey'])) {
             $clientCacheKey = $token['offlineCacheKeyToken']['clientCacheKey'];
         }
-        // Настоящая ссылка переключения на этот аккаунт — как в Rehike
-        // (Signin/Switcher.php::accountItem() -> switchUrl), без выдумывания
-        // своей логики: Google уже подписал переход нужным authuser/pageId.
+        
+        
+        
         if (isset($token['accountSigninToken']['signinUrl'])) $signinUrl = $token['accountSigninToken']['signinUrl'];
     }
-    // offlineCacheKeyToken.clientCacheKey — это UC-идентификатор канала БЕЗ
-    // префикса «UC» (сверено вручную с независимым резолвом @handle на
-    // нескольких реальных аккаунтах — совпадает 1:1). Он уже лежит в этом же
-    // ответе свитчера, так что резолвить канал отдельным сетевым запросом
-    // (resolve_url) в норме вообще не требуется.
+    
+    
+    
+    
+    
     $hasChannel = (bool)($account['hasChannel'] ?? false);
     $channelId  = ($clientCacheKey !== '' && $hasChannel) ? 'UC' . $clientCacheKey : '';
     $switchUrl  = $signinUrl !== '' ? YT_AUTH_ORIGIN . $signinUrl : '';
@@ -150,8 +162,8 @@ function _yt_switcher_account_item(array $account, string $groupEmail = ''): arr
     return [
         'name'       => $account['accountName']['simpleText'] ?? '',
         'photo'      => $account['accountPhoto']['thumbnails'][0]['url'] ?? '',
-        // accountByline — это НЕ @handle (часто счётчик подписчиков вроде
-        // «141 подписчик»); настоящий @handle — отдельное поле channelHandle.
+        
+        
         'byline'     => $account['accountByline']['simpleText'] ?? '',
         'handle'     => $account['channelHandle']['simpleText'] ?? '',
         'channelId'  => $channelId,
@@ -159,24 +171,14 @@ function _yt_switcher_account_item(array $account, string $groupEmail = ''): arr
         'hasChannel' => $hasChannel,
         'gaiaId'     => $gaiaId,
         'switchUrl'  => $switchUrl,
-        // email гугл-аккаунта, под которым лежит этот канал (для «своих»
-        // каналов первой секции — пусто, группа подписана общим заголовком).
+        
+        
         'groupEmail' => $groupEmail,
     ];
 }
 
-/**
- * Switcher::parseResponse() — разбор ответа /getAccountSwitcherEndpoint.
- *
- * Ответ состоит из НЕСКОЛЬКИХ секций (sections[]), а не одной: первая — каналы
- * текущего гугл-аккаунта (googleAccountHeaderRenderer с именем/почтой),
- * следующие — каналы КАЖДОГО ДРУГОГО залогиненного гугл-аккаунта в браузере,
- * каждая со своим accountItemSectionHeaderRenderer.title = его email. Старая
- * версия читала только sections[0] и поэтому не видела остальные аккаунты
- * вообще — из-за этого «Switch account» ничего, кроме текущего, не находил.
- */
 function yt_parse_switcher_response(string $raw): ?array {
-    // XSSI-защита Google: первые 4 байта — )]}'
+    
     $json = json_decode(substr($raw, 4), true);
     if (!is_array($json)) return null;
 
@@ -195,9 +197,9 @@ function yt_parse_switcher_response(string $raw): ?array {
             $renderer = $group['accountItemSectionRenderer'] ?? null;
             if ($renderer === null) continue;
 
-            // Заголовок секции — email гугл-аккаунта, к которому относятся
-            // каналы ниже. У первой (текущей) секции такого заголовка нет —
-            // там вместо него googleAccountHeaderRenderer уровнем выше.
+            
+            
+            
             $groupEmailRuns = $renderer['header']['accountItemSectionHeaderRenderer']['title']['runs'] ?? [];
             $groupEmail = $groupEmailRuns[0]['text'] ?? '';
 
@@ -221,22 +223,12 @@ function yt_parse_switcher_response(string $raw): ?array {
         'channelId' => $active['channelId'],
         'handle'    => $active['handle'],
         'byline'    => $active['byline'],
-        // Полный список переключаемых аккаунтов (включая текущий, с
-        // selected=true) — для реальной панели «Switch account».
+        
+        
         'accounts'  => $channels,
     ];
 }
 
-/**
- * Константы InnerTube живут в api/servermain.php, который подключается не на
- * каждой странице, — без этих фолбэков обращение к ним было бы фатальной
- * ошибкой PHP 8 при «неудачном» порядке include.
- */
-function _yt_innertube_const(string $name, string $fallback): string {
-    return defined($name) ? (string)constant($name) : $fallback;
-}
-
-/** navigation/resolve_url("/profile") → browseId текущего канала (UC...) */
 function yt_resolve_own_channel_id(array $authHeaders): string {
     if ($authHeaders === []) return '';
 
@@ -244,7 +236,13 @@ function yt_resolve_own_channel_id(array $authHeaders): string {
     $key  = _yt_innertube_const('INNERTUBE_API_KEY',    'AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8');
     $ver  = _yt_innertube_const('INNERTUBE_CLIENT_VER', '2.20260709.01.00');
 
-    $ch = curl_init($base . 'navigation/resolve_url?key=' . $key . '&prettyPrint=false');
+    $upstreamUrl = $base . 'navigation/resolve_url?key=' . rawurlencode($key) . '&prettyPrint=false';
+    try {
+        $ch = yt_curl_init_secure($upstreamUrl, 'www.youtube.com');
+    } catch (Throwable $e) {
+        error_log('[yt-auth] resolve_url transport failed: ' . $e->getMessage());
+        return '';
+    }
     curl_setopt_array($ch, [
         CURLOPT_POST           => true,
         CURLOPT_POSTFIELDS     => json_encode([
@@ -253,12 +251,10 @@ function yt_resolve_own_channel_id(array $authHeaders): string {
         ], JSON_UNESCAPED_SLASHES),
         CURLOPT_RETURNTRANSFER => true,
         CURLOPT_TIMEOUT        => 10,
-        // Авторизованному InnerTube-запросу кроме SAPISIDHASH нужны X-Origin
-        // и X-Goog-AuthUser — без них YouTube отвечает 401.
+        
+        
         CURLOPT_HTTPHEADER     => array_merge($authHeaders, [
             'Content-Type: application/json',
-            'X-Origin: '                . YT_AUTH_ORIGIN,
-            'X-Goog-AuthUser: 0',
             'X-YouTube-Client-Name: 1',
             'X-YouTube-Client-Version: ' . $ver,
         ]),
@@ -270,26 +266,18 @@ function yt_resolve_own_channel_id(array $authHeaders): string {
     $err  = curl_error($ch);
     if ($res === false || $code !== 200) {
         error_log('[yt-auth] resolve_url(/profile) failed: HTTP ' . $code
-            . ($err !== '' ? ' curl: ' . $err : '')
-            . ' ' . substr((string)$res, 0, 300));
+            . ($err !== '' ? ' curl: ' . $err : ''));
         return '';
     }
     $j = json_decode($res, true);
     $browseId = $j['endpoint']['browseEndpoint']['browseId'] ?? '';
     if (!is_string($browseId) || !str_starts_with($browseId, 'UC')) {
-        error_log('[yt-auth] resolve_url(/profile): нет browseEndpoint, ответ: ' . substr($res, 0, 300));
+        error_log('[yt-auth] resolve_url(/profile) did not return a channel ID.');
         return '';
     }
     return $browseId;
 }
 
-/**
- * Запасной резолв: @handle → UC-идентификатор через InnerTube resolve_url,
- * без ключа Data API и без авторизации (тот же приём, что и в
- * api/channel_api.php::_ch_resolve() — там резолвятся ЧУЖИЕ каналы, здесь тем
- * же способом достаём id, когда авторизованный resolve_url(/profile) выше
- * не смог его вернуть).
- */
 function yt_channel_id_by_handle(string $handle): string {
     if ($handle === '' || $handle[0] !== '@') {
         error_log('[yt-auth] channel_id_by_handle: не похоже на @handle: "' . $handle . '"');
@@ -300,7 +288,13 @@ function yt_channel_id_by_handle(string $handle): string {
     $key  = _yt_innertube_const('INNERTUBE_API_KEY',    'AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8');
     $ver  = _yt_innertube_const('INNERTUBE_CLIENT_VER', '2.20260709.01.00');
 
-    $ch = curl_init($base . 'navigation/resolve_url?key=' . $key . '&prettyPrint=false');
+    $upstreamUrl = $base . 'navigation/resolve_url?key=' . rawurlencode($key) . '&prettyPrint=false';
+    try {
+        $ch = yt_curl_init_secure($upstreamUrl, 'www.youtube.com');
+    } catch (Throwable $e) {
+        error_log('[yt-auth] resolve_url transport failed: ' . $e->getMessage());
+        return '';
+    }
     curl_setopt_array($ch, [
         CURLOPT_POST           => true,
         CURLOPT_POSTFIELDS     => json_encode([
@@ -317,64 +311,86 @@ function yt_channel_id_by_handle(string $handle): string {
     $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
     if ($res === false || $code !== 200) {
         error_log('[yt-auth] resolve_url(' . $handle . ') failed: HTTP ' . $code
-            . ' ' . substr((string)$res, 0, 200));
+            . '.');
         return '';
     }
     $id = json_decode($res, true)['endpoint']['browseEndpoint']['browseId'] ?? '';
     if (!is_string($id) || !str_starts_with($id, 'UC')) {
-        error_log('[yt-auth] resolve_url(' . $handle . '): нет browseEndpoint, ответ: ' . substr((string)$res, 0, 300));
+        error_log('[yt-auth] resolve_url(' . $handle . ') did not return a channel ID.');
         return '';
     }
     return $id;
 }
 
-/**
- * use($yt): данные текущего аккаунта, либо null, если SAPISID нет или ответ
- * не удалось разобрать. Один сетевой запрос на страницу (статический кэш).
- */
 function yt_account_info(): ?array {
     static $cached = false;
     if ($cached !== false) return $cached;
 
-    // Единственный критерий входа — куки YouTube (через Fiddler), как в Rehike.
-    if (!yt_should_auth()) return $cached = null;
+    if (yt_should_auth()) {
+        $raw = yt_switcher_raw_cached(yt_authuser_explicit());
+        if ($raw !== null) {
+            $account = yt_parse_switcher_response($raw);
+            if ($account !== null) {
+                $account['channelId'] = yt_own_channel_id_cached($account);
+                return $cached = $account;
+            }
+        }
+    }
 
-    $raw = yt_first_party_request(YT_AUTH_ORIGIN . '/getAccountSwitcherEndpoint');
-    if ($raw === null) return $cached = null;
+    if (function_exists('yt_google_user')) {
+        $googleUser = yt_google_user();
+        if (is_array($googleUser)) {
+            $channelId = (string)($googleUser['channel_id'] ?? '');
+            $displayName = (string)($googleUser['channel_title'] ?? '');
+            if ($displayName === '') {
+                $displayName = (string)($googleUser['name'] ?? 'Google user');
+            }
 
-    $acct = yt_parse_switcher_response($raw);
-    if ($acct === null) return $cached = null;
+            return $cached = [
+                'name' => $displayName,
+                'email' => (string)($googleUser['email'] ?? ''),
+                'avatar' => (string)($googleUser['avatar'] ?? ''),
+                'gaiaId' => (string)($googleUser['id'] ?? ''),
+                'hasChannel' => $channelId !== '',
+                'channelId' => $channelId,
+                'handle' => (string)($googleUser['channel_handle'] ?? ''),
+                'byline' => (string)($googleUser['email'] ?? ''),
+                'accounts' => [],
+                'auth' => 'google_oauth',
+            ];
+        }
+    }
 
-    $acct['channelId'] = yt_own_channel_id_cached($acct);
-
-    return $cached = $acct;
+    return $cached = null;
 }
 
-/**
- * UC-идентификатор собственного канала для куки-фолбэка, с файловым кэшем
- * (ключ — hash SAPISID, чтобы у разных аккаунтов были разные записи).
- * Порядок: кэш → channelId прямо из ответа свитчера (offlineCacheKeyToken,
- * см. _yt_switcher_account_item) → авторизованный resolve_url(/profile) →
- * @handle (channelHandle из свитчера, НЕ accountByline — тот часто оказывается
- * счётчиком подписчиков вроде «141 подписчик», а не хэндлом).
- */
+function yt_is_logged_in(): bool {
+    return yt_account_info() !== null;
+}
+
 function yt_own_channel_id_cached(array $acct): string {
-    $cacheFile = sys_get_temp_dir() . '/yt_ucid_' . sha1((string)($_COOKIE['SAPISID'] ?? ''));
-    if (is_file($cacheFile) && filemtime($cacheFile) > time() - 21600) {   // 6 часов
+    $jar = yt_bridge_jar();
+    $identityCookie = (string)($jar['SAPISID'] ?? ($jar['__Secure-3PAPISID'] ?? ($jar['__Secure-1PAPISID'] ?? '')));
+    // ключ учитывает выбранный аккаунт/канал (authuser + gaiaId + handle), иначе при смене аккаунта
+    // из кэша приходил channelId предыдущего аккаунта
+    $cacheFile = sys_get_temp_dir() . '/yt_ucid_v2_' . sha1(
+        $identityCookie . '|' . yt_goog_authuser() . '|' . (string)($acct['gaiaId'] ?? '') . '|' . (string)($acct['handle'] ?? '')
+    );
+    if (is_file($cacheFile) && filemtime($cacheFile) > time() - 21600) {   
         $id = trim((string)@file_get_contents($cacheFile));
         if (str_starts_with($id, 'UC')) return $id;
     }
 
-    // 1) Прямо из ответа свитчера — без сетевого запроса, самый надёжный путь.
+    
     $id = (string)($acct['channelId'] ?? '');
 
-    // 2) Фолбэк — авторизованный resolve_url(/profile) (у части аккаунтов
-    // почему-то не отдаёт browseEndpoint даже при валидных куках).
+    
+    
     if ($id === '' && !empty($acct['hasChannel'])) {
         $id = yt_resolve_own_channel_id(yt_auth_headers());
     }
 
-    // 3) Последний фолбэк — @handle через InnerTube.
+    
     if ($id === '') {
         $id = yt_channel_id_by_handle((string)($acct['handle'] ?? ''));
     }
@@ -389,17 +405,48 @@ function yt_own_channel_id_cached(array $acct): string {
     return $id;
 };
 
-if (!function_exists('yt_is_subscribed')) {
+
+/** Файл кэша статуса подписки (один и тот же ключ для чтения и для сброса). */
+function yt_sub_status_cache_file(string $targetChannelId): string {
+    $jar = yt_bridge_jar();
+    $sapisid = (string)($jar['SAPISID'] ?? ($jar['__Secure-3PAPISID'] ?? ($jar['__Secure-1PAPISID'] ?? '')));
+    return sys_get_temp_dir() . '/yt_sub_v4_' . sha1($sapisid . '|' . yt_goog_authuser() . '|' . $targetChannelId);
+}
 
 /**
- * Статус подписки на $targetChannelId.
- * $myChannelId можно пустым (нужен только для self-check).
- * Пишет короткий лог в %TEMP%/yt_sub_debug.log
+ * Вызывать после subscribe/unsubscribe: сразу записывает новое состояние в кэш статуса
+ * и сбрасывает кэш списка подписок в сайдбаре. Раньше кнопка и сайдбар до 10 минут
+ * показывали старое состояние.
  */
+function yt_sub_cache_update(string $targetChannelId, ?bool $subscribed): void {
+    $file = yt_sub_status_cache_file($targetChannelId);
+    if ($subscribed === null) {
+        @unlink($file);
+    } else {
+        @file_put_contents($file, $subscribed ? '1' : '0');
+    }
+    $dir = defined('CACHE_DIR') ? CACHE_DIR : sys_get_temp_dir();
+    foreach (glob(rtrim((string)$dir, '/\\') . '/guide_subs_*.json') ?: [] as $f) {
+        @unlink($f);
+    }
+}
+
+if (!function_exists('yt_is_subscribed')) {
+
 function yt_is_subscribed(string $myChannelId, string $targetChannelId): bool {
     $targetChannelId = trim($targetChannelId);
     if ($targetChannelId === '' || !preg_match('/^UC[A-Za-z0-9_-]{22}$/', $targetChannelId)) {
         return false;
+    }
+
+    if (!yt_should_auth() && function_exists('yt_google_api_request')) {
+        $response = yt_google_api_request('GET', '/youtube/v3/subscriptions', [
+            'part' => 'id',
+            'mine' => 'true',
+            'forChannelId' => $targetChannelId,
+            'maxResults' => 1,
+        ]);
+        return is_array($response) && !empty($response['items']);
     }
 
     if ($myChannelId === '' && function_exists('yt_account_info')) {
@@ -417,8 +464,7 @@ function yt_is_subscribed(string $myChannelId, string $targetChannelId): bool {
         return false;
     }
 
-    $sapisid  = (string)($_COOKIE['SAPISID'] ?? '');
-    $cacheKey = sys_get_temp_dir() . '/yt_sub_v4_' . sha1($sapisid . '|' . $targetChannelId);
+    $cacheKey = yt_sub_status_cache_file($targetChannelId);
     if (is_file($cacheKey) && (time() - filemtime($cacheKey)) < 600) {
         $v = @file_get_contents($cacheKey);
         if ($v === '1') return true;
@@ -426,11 +472,19 @@ function yt_is_subscribed(string $myChannelId, string $targetChannelId): bool {
     }
 
     $result = _yt_fetch_subscribed_status($targetChannelId);
-    _yt_sub_debug("fetch $targetChannelId => " . var_export($result, true));
-    if ($result === null) {
-        // сетевая/парсинг ошибка — не кэшируем
-        return false;
+    if ($result === null && function_exists('yt_google_api_request')) {
+        $apiResult = yt_google_api_request('GET', '/youtube/v3/subscriptions', [
+            'part' => 'id',
+            'mine' => 'true',
+            'forChannelId' => $targetChannelId,
+            'maxResults' => 1,
+        ]);
+        if (is_array($apiResult)) {
+            $result = !empty($apiResult['items']);
+        }
     }
+    if ($result === null) return false;
+
     @file_put_contents($cacheKey, $result ? '1' : '0');
     return $result;
 }
@@ -440,9 +494,6 @@ function _yt_sub_debug(string $msg): void {
     @file_put_contents($f, date('H:i:s') . ' ' . $msg . "\n", FILE_APPEND);
 }
 
-/**
- * Авторизованный browse. true/false/null(ошибка).
- */
 function _yt_fetch_subscribed_status(string $channelId): ?bool {
     if (!function_exists('yt_auth_headers')) return null;
 
@@ -474,14 +525,18 @@ function _yt_fetch_subscribed_status(string $channelId): ?bool {
 
     $headers = array_merge($auth, [
         'Content-Type: application/json',
-        'X-Origin: https://www.youtube.com',
-        'X-Goog-AuthUser: 0',
         'X-YouTube-Client-Name: 1',
         'X-YouTube-Client-Version: ' . $ver,
         'User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
     ]);
-    // Cookie уже в $auth, но на всякий случай продублируем через CURLOPT_COOKIE
-    $ch = curl_init($base . 'browse?key=' . $key . '&prettyPrint=false');
+    
+    $url = $base . 'browse?key=' . rawurlencode($key) . '&prettyPrint=false';
+    try {
+        $ch = yt_curl_init_secure($url, 'www.youtube.com');
+    } catch (Throwable $error) {
+        _yt_sub_debug('upstream initialization failed: ' . $error->getMessage());
+        return null;
+    }
     curl_setopt_array($ch, [
         CURLOPT_POST           => true,
         CURLOPT_POSTFIELDS     => $payload,
@@ -497,7 +552,7 @@ function _yt_fetch_subscribed_status(string $channelId): ?bool {
     $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
     $cerr = curl_error($ch);
     if ($res === false || $code !== 200) {
-        _yt_sub_debug("browse HTTP $code curl=$cerr body=" . substr((string)$res, 0, 200));
+        _yt_sub_debug("browse request failed: HTTP $code; cURL error: $cerr");
         return null;
     }
 
@@ -509,40 +564,27 @@ function _yt_fetch_subscribed_status(string $channelId): ?bool {
 
     $found = _yt_extract_subscribed_flag($data);
     if ($found === null) {
-        // сохраним кусок ответа для отладки (один раз)
-        $dump = sys_get_temp_dir() . '/yt_sub_last_browse.json';
-        @file_put_contents($dump, json_encode([
-            'channelId' => $channelId,
-            'hasFrameworkUpdates' => isset($data['frameworkUpdates']),
-            'headerKeys' => array_keys($data['header'] ?? []),
-            'topKeys' => array_keys($data),
-            'mutations_sample' => array_slice($data['frameworkUpdates']['entityBatchUpdate']['mutations'] ?? [], 0, 3),
-        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
-        _yt_sub_debug("flag not found, dump=$dump");
+        _yt_sub_debug('subscription state was not present in the channel response');
     }
     return $found;
 }
 
-/**
- * Только кнопка ЭТОГО канала (header / pageHeader), не рекомендованные.
- * true/false если нашли, null если нет.
- */
 function _yt_extract_subscribed_flag(array $data): ?bool {
     $mutations = $data['frameworkUpdates']['entityBatchUpdate']['mutations'] ?? [];
 
-    // Индекс entityKey → subscribed
+    
     $byKey = [];
     foreach ($mutations as $mut) {
         $ent = $mut['payload']['subscriptionStateEntity'] ?? null;
         if (!is_array($ent) || !array_key_exists('subscribed', $ent)) continue;
         $ek = (string)($mut['entityKey'] ?? '');
         if ($ek !== '') $byKey[$ek] = (bool)$ent['subscribed'];
-        // иногда key лежит внутри entity
+        
         $ik = (string)($ent['key'] ?? '');
         if ($ik !== '') $byKey[$ik] = (bool)$ent['subscribed'];
     }
 
-    // ── 1) Header: c4TabbedHeaderRenderer (старый) ───────────────────────────
+    
     $hdr = $data['header']['c4TabbedHeaderRenderer'] ?? null;
     if (is_array($hdr)) {
         $btn = $hdr['subscribeButton']['subscribeButtonRenderer'] ?? null;
@@ -551,15 +593,15 @@ function _yt_extract_subscribed_flag(array $data): ?bool {
         }
     }
 
-    // ── 2) pageHeaderViewModel → subscribeButtonViewModel ────────────────────
+    
     $vm = _yt_find_renderer_by_name($data, 'subscribeButtonViewModel', 0, 12);
     if (is_array($vm)) {
-        // stateEntityStoreKey → mutations
+        
         $sk = (string)($vm['stateEntityStoreKey'] ?? '');
         if ($sk !== '' && array_key_exists($sk, $byKey)) {
             return $byKey[$sk];
         }
-        // inline subscribeState
+        
         foreach ([
             $vm['subscribeState']['subscribed'] ?? null,
             $vm['subscribeButtonContent']['subscribeState']['subscribed'] ?? null,
@@ -567,24 +609,24 @@ function _yt_extract_subscribed_flag(array $data): ?bool {
         ] as $s) {
             if ($s !== null) return (bool)$s;
         }
-        // key внутри subscribeState
+        
         $k2 = (string)($vm['subscribeButtonContent']['subscribeState']['key'] ?? $vm['subscribeState']['key'] ?? '');
         if ($k2 !== '' && array_key_exists($k2, $byKey)) {
             return $byKey[$k2];
         }
     }
 
-    // ── 3) Если в mutations ровно одна subscriptionStateEntity — берём её ───
+    
     if (count($byKey) === 1) {
         return (bool)reset($byKey);
     }
 
-    // ── 4) Старый subscribeButtonRenderer только в header-ветке ──────────────
+    
     if (is_array($hdr)) {
         $found = _yt_find_sub_limited($hdr, 0);
         if ($found !== null) return $found;
     }
-    // pageHeader ветка
+    
     $ph = $data['header'] ?? $data['contents'] ?? null;
     if (is_array($ph)) {
         $found = _yt_find_sub_limited($ph, 0);
@@ -594,7 +636,6 @@ function _yt_extract_subscribed_flag(array $data): ?bool {
     return null;
 }
 
-/** Поиск renderer по имени ключа, ограниченная глубина */
 function _yt_find_renderer_by_name(array $node, string $name, int $depth, int $maxDepth) {
     if ($depth > $maxDepth) return null;
     if (isset($node[$name]) && is_array($node[$name])) return $node[$name];
@@ -606,7 +647,6 @@ function _yt_find_renderer_by_name(array $node, string $name, int $depth, int $m
     return null;
 }
 
-/** Ищем subscribed только в узлах кнопки, без обхода всего JSON */
 function _yt_find_sub_limited(array $node, int $depth): ?bool {
     if ($depth > 14) return null;
     if (isset($node['subscribeButtonRenderer']) && is_array($node['subscribeButtonRenderer'])) {
@@ -631,4 +671,4 @@ function _yt_find_sub_limited(array $node, int $depth): ?bool {
     return null;
 }
 
-} // end if !function_exists
+} 

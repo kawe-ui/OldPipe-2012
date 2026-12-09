@@ -1,37 +1,29 @@
 <?php
 /**
- * Core Auth Module (yt2009 style + BebasDNS transport)
+ * YouTube cookie verification and upstream transport.
+ * PHP session ownership lives exclusively in session.inc.php.
  */
+
+require_once __DIR__ . '/session.inc.php';
+require_once __DIR__ . '/Nameserver.php';
 
 if (!function_exists('yt_cookie_names')) {
     function yt_cookie_names(): array {
         return [
             'SID', 'HSID', 'SSID', 'APISID', 'SAPISID',
             '__Secure-1PSID', '__Secure-3PSID',
+            '__Secure-1PSIDTS', '__Secure-3PSIDTS',
+            '__Secure-1PSIDCC', '__Secure-3PSIDCC',
             '__Secure-1PAPISID', '__Secure-3PAPISID',
-            'LOGIN_INFO', 'PREF', 'VISITOR_INFO1_LIVE', 'YSC'
+            'SIDCC', 'LOGIN_INFO', 'PREF', 'VISITOR_INFO1_LIVE', 'YSC'
         ];
     }
 }
 
 if (!function_exists('yt_cookie_boot_session')) {
+    /** Backwards-compatible alias; session.inc.php owns the actual session. */
     function yt_cookie_boot_session(): void {
-        if (session_status() === PHP_SESSION_ACTIVE) return;
-        if (session_status() === PHP_SESSION_NONE) {
-            if (session_name() !== 'YTSESSID') {
-                @session_name('YTSESSID');
-            }
-            if (!headers_sent()) {
-                @session_set_cookie_params([
-                    'lifetime' => 86400 * 30, // 30 дней сессия живет стабильно
-                    'path' => '/',
-                    'secure' => isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] === 'on',
-                    'httponly' => true,
-                    'samesite' => 'Lax'
-                ]);
-            }
-            @session_start();
-        }
+        yt_session_start();
     }
 }
 
@@ -39,54 +31,98 @@ if (!function_exists('yt_cookie_boot_session')) {
 if (!function_exists('yt_resolve_domain_ip')) {
     function yt_resolve_domain_ip(string $domain = 'www.youtube.com'): string {
         static $resolvedCache = [];
-        if (isset($resolvedCache[$domain])) {
-            return $resolvedCache[$domain];
-        }
+        $domain = strtolower(trim($domain));
+        if (isset($resolvedCache[$domain])) return $resolvedCache[$domain];
 
-        $ip = '';
+        $candidates = [];
         try {
-            if (class_exists('BlueLibraries\Dns\Facade\DNS')) {
-                $ip = \BlueLibraries\Dns\Facade\DNS::resolve($domain);
-            } elseif (class_exists('BlueLibraries\DNS\Nameserver')) {
-                $ip = \BlueLibraries\DNS\Nameserver::resolve($domain);
-            } elseif (class_exists('Nameserver')) {
-                $ip = Nameserver::resolve($domain);
+            if (class_exists('OldPipe\\Includes\\Nameserver\\Nameserver')) {
+                $candidate = \OldPipe\Includes\Nameserver\Nameserver::resolve($domain);
+                if (is_string($candidate) && $candidate !== '') {
+                    $candidates[] = $candidate;
+                }
+            }
+            if (class_exists('BlueLibraries\\Dns\\Facade\\DNS')) {
+                $candidate = \BlueLibraries\Dns\Facade\DNS::resolve($domain);
+                if (is_string($candidate) && $candidate !== '') {
+                    $candidates[] = $candidate;
+                }
             }
         } catch (\Throwable $e) {
-            $ip = '';
+            error_log('[yt-dns] custom resolver failed for ' . $domain . ': ' . $e->getMessage());
         }
 
-        if (empty($ip)) {
-            $ip = gethostbyname($domain);
-            if ($ip === $domain) $ip = '';
+        // DNS lookup avoids blindly trusting the local hosts-file override.
+        if (function_exists('dns_get_record') && defined('DNS_A')) {
+            try {
+                foreach (@dns_get_record($domain, DNS_A) ?: [] as $record) {
+                    if (!empty($record['ip']) && is_string($record['ip'])) {
+                        $candidates[] = $record['ip'];
+                    }
+                }
+            } catch (\Throwable $e) {
+                // Continue with the remaining resolver options.
+            }
         }
 
-        $resolvedCache[$domain] = $ip ?: '172.217.16.14';
-        return $resolvedCache[$domain];
+        // Last resort: system resolver, but reject loopback results.
+        $systemIp = gethostbyname($domain);
+        if ($systemIp !== $domain && filter_var($systemIp, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 | FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) $candidates[] = $systemIp;
+
+        foreach ($candidates as $ip) {
+            $ip = trim($ip);
+            if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 | FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) continue;
+            if (str_starts_with($ip, '127.') || $ip === '0.0.0.0') continue;
+            return $resolvedCache[$domain] = $ip;
+        }
+
+        error_log('[yt-dns] no usable upstream IPv4 address for ' . $domain . '; check Nameserver.php / DNS configuration');
+        return $resolvedCache[$domain] = '';
     }
 }
 
 // Защищенный cURL без устаревшего curl_close()
 if (!function_exists('yt_curl_init_secure')) {
     function yt_curl_init_secure(string $url, string $domain = 'www.youtube.com'): \CurlHandle {
-        $targetIp = yt_resolve_domain_ip($domain);
-        $parsedUrl = parse_url($url);
-        $scheme = $parsedUrl['scheme'] ?? 'https';
-        $path = $parsedUrl['path'] ?? '/';
-        $query = isset($parsedUrl['query']) ? '?' . $parsedUrl['query'] : '';
-        
-        $customUrl = "{$scheme}://{$targetIp}{$path}{$query}";
-        $ch = curl_init($customUrl);
-        
+        $parts = parse_url($url);
+        if (!is_array($parts) || empty($parts['host'])) {
+            throw new \InvalidArgumentException('Invalid upstream URL');
+        }
+
+        $host = strtolower((string)$parts['host']);
+        $domain = strtolower(trim($domain));
+        if (!in_array($domain, ['www.youtube.com', 'youtube.com'], true) || $host !== $domain) {
+            throw new \InvalidArgumentException('Upstream host is not allowed');
+        }
+
+        $scheme = strtolower((string)($parts['scheme'] ?? 'https'));
+        if ($scheme !== 'https') {
+            throw new \InvalidArgumentException('YouTube upstream must use HTTPS');
+        }
+
+        $port = (int)($parts['port'] ?? 443);
+        $ip = yt_resolve_domain_ip($domain);
+        if ($ip === '') {
+            throw new \RuntimeException('Could not resolve real upstream IP for ' . $domain);
+        }
+
+        // Keep the hostname in the URL so cURL uses correct TLS SNI and hostname validation.
+        // CURLOPT_RESOLVE changes only the destination IP, not the HTTPS hostname.
+        $ch = curl_init($url);
+        if (!$ch instanceof \CurlHandle) {
+            throw new \RuntimeException('Failed to initialize cURL');
+        }
+
         curl_setopt_array($ch, [
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_TIMEOUT => 20,
             CURLOPT_CONNECTTIMEOUT => 10,
             CURLOPT_SSL_VERIFYPEER => true,
             CURLOPT_SSL_VERIFYHOST => 2,
-            CURLOPT_ENCODING => '', 
-            CURLOPT_RESOLVE => ["{$domain}:443:{$targetIp}"],
+            CURLOPT_ENCODING => '',
+            CURLOPT_RESOLVE => ["{$domain}:{$port}:{$ip}"],
         ]);
+
         return $ch;
     }
 }
@@ -115,11 +151,19 @@ if (!function_exists('yt_parse_cookie_string')) {
 
 if (!function_exists('yt_cookie_header')) {
     function yt_cookie_header(array $jar): string {
+        $allowed = array_fill_keys(yt_cookie_names(), true);
         $parts = [];
-        foreach ($jar as $k => $v) {
-            if ($v === '' || $v === null) continue;
-            $parts[] = $k . '=' . $v;
+
+        foreach ($jar as $name => $value) {
+            if (!is_string($name) || !isset($allowed[$name]) || !is_string($value) || $value === '') {
+                continue;
+            }
+            if (str_contains($value, ';') || str_contains($value, "\r") || str_contains($value, "\n")) {
+                continue;
+            }
+            $parts[] = $name . '=' . $value;
         }
+
         return implode('; ', $parts);
     }
 }
@@ -176,7 +220,15 @@ if (!function_exists('yt_innertube_cookie_post')) {
             $headers[] = 'X-Origin: https://www.youtube.com';
         }
 
-        $ch = yt_curl_init_secure($url, 'www.youtube.com');
+        try {
+            $ch = yt_curl_init_secure($url, 'www.youtube.com');
+        } catch (\Throwable $e) {
+            error_log('[yt-cookie] upstream initialization failed: ' . $e->getMessage());
+            return null;
+        }
+        if (function_exists('yt_curl_ssl_opts')) yt_curl_ssl_opts($ch);
+        if (function_exists('yt_curl_proxy_opts')) yt_curl_proxy_opts($ch);
+
         curl_setopt_array($ch, [
             CURLOPT_POST => true,
             CURLOPT_POSTFIELDS => $body,
@@ -193,70 +245,150 @@ if (!function_exists('yt_innertube_cookie_post')) {
     }
 }
 
+// Резолв channelId через resolve_url, когда account_menu его не отдал
+if (!function_exists('yt_cookie_resolve_channel_id')) {
+    function yt_cookie_resolve_channel_id(array $jar): string {
+        $raw = yt_innertube_cookie_post('navigation/resolve_url', array(
+            'url' => 'https://www.youtube.com/account',
+        ), $jar);
+
+        $id = (string)($raw['endpoint']['browseEndpoint']['browseId'] ?? '');
+        if ($id !== '' and strpos($id, 'UC') === 0) {
+            return $id;
+        }
+
+        $raw = yt_innertube_cookie_post('navigation/resolve_url', array(
+            'url' => 'https://www.youtube.com/profile',
+        ), $jar);
+
+        $id = (string)($raw['endpoint']['browseEndpoint']['browseId'] ?? '');
+        return ($id !== '' and strpos($id, 'UC') === 0) ? $id : '';
+    }
+}
+
 // Верификация и вытягивание реального профиля YouTube
 if (!function_exists('yt_cookie_verify_account')) {
     function yt_cookie_verify_account(array $jar): ?array {
-        if ($jar === []) return null;
+        if ($jar === array()) {
+            return null;
+        }
 
         $hasAuthCookie = false;
-        foreach (['SID', 'HSID', 'SSID', 'APISID', 'SAPISID', '__Secure-1PSID', '__Secure-3PSID', 'LOGIN_INFO'] as $ck) {
+        foreach (array(
+            'SID', 'HSID', 'SSID', 'APISID', 'SAPISID',
+            '__Secure-1PSID', '__Secure-3PSID',
+            '__Secure-1PSIDTS', '__Secure-3PSIDTS',
+            '__Secure-1PSIDCC', '__Secure-3PSIDCC',
+            '__Secure-1PAPISID', '__Secure-3PAPISID',
+            'SIDCC', 'LOGIN_INFO'
+        ) as $ck) {
             if (!empty($jar[$ck])) {
                 $hasAuthCookie = true;
                 break;
             }
         }
-        if (!$hasAuthCookie) return null;
+        if (!$hasAuthCookie) {
+            return null;
+        }
 
-        $name = 'YouTube User'; $channelId = ''; $avatar = '/dynamic/pfp/default.png';
+        $name = '';
+        $email = '';
+        $handle = '';
+        $channelId = '';
+        $avatar = '';
 
-        $raw = yt_innertube_cookie_post('account/account_menu', [
+        $raw = yt_innertube_cookie_post('account/account_menu', array(
             'deviceTheme' => 'DEVICE_THEME_SUPPORTED',
             'userInterfaceTheme' => 'USER_INTERFACE_THEME_LIGHT',
-        ], $jar);
+        ), $jar);
 
         if (is_array($raw)) {
-            $stack = [$raw];
+            $stack = array($raw);
             while ($stack) {
                 $node = array_pop($stack);
-                if (!is_array($node)) continue;
+                if (!is_array($node)) {
+                    continue;
+                }
 
-                if ($name === 'YouTube User' && isset($node['accountName']['simpleText'])) {
-                    $name = trim((string)$node['accountName']['simpleText']);
+                if ($name === '') {
+                    if (!empty($node['accountName']['simpleText'])) {
+                        $name = trim((string)$node['accountName']['simpleText']);
+                    } elseif (!empty($node['accountName']['runs']) and is_array($node['accountName']['runs'])) {
+                        $t = '';
+                        foreach ($node['accountName']['runs'] as $r) {
+                            if (!empty($r['text'])) {
+                                $t .= $r['text'];
+                            }
+                        }
+                        $name = trim($t);
+                    } elseif (!empty($node['accountItem']['accountName']['simpleText'])) {
+                        $name = trim((string)$node['accountItem']['accountName']['simpleText']);
+                    }
                 }
-                if ($avatar === '/dynamic/pfp/default.png' && isset($node['accountPhoto']['thumbnails'][0]['url'])) {
-                    $avatar = (string)$node['accountPhoto']['thumbnails'][0]['url'];
+
+                if ($email === '' and !empty($node['accountByline']['simpleText'])) {
+                    $by = trim((string)$node['accountByline']['simpleText']);
+                    if (strpos($by, '@') !== false) {
+                        $email = $by;
+                    }
                 }
-                if (empty($channelId) && isset($node['serviceEndpoint']['browseEndpoint']['browseId'])) {
-                    $bid = (string)$node['serviceEndpoint']['browseEndpoint']['browseId'];
-                    if (strpos($bid, 'UC') === 0) $channelId = $bid;
+                if ($handle === '' && !empty($node['channelHandle']['simpleText'])) {
+                    $handle = trim((string)$node['channelHandle']['simpleText']);
+                }
+
+                if ($avatar === '') {
+                    if (!empty($node['accountPhoto']['thumbnails'][0]['url'])) {
+                        $avatar = (string)$node['accountPhoto']['thumbnails'][0]['url'];
+                    } elseif (!empty($node['accountItem']['accountPhoto']['thumbnails'][0]['url'])) {
+                        $avatar = (string)$node['accountItem']['accountPhoto']['thumbnails'][0]['url'];
+                    }
+                }
+
+                if ($channelId === '') {
+                    $bid = '';
+                    if (!empty($node['serviceEndpoint']['browseEndpoint']['browseId'])) {
+                        $bid = (string)$node['serviceEndpoint']['browseEndpoint']['browseId'];
+                    } elseif (!empty($node['navigationEndpoint']['browseEndpoint']['browseId'])) {
+                        $bid = (string)$node['navigationEndpoint']['browseEndpoint']['browseId'];
+                    }
+                    if ($bid !== '' and strpos($bid, 'UC') === 0) {
+                        $channelId = $bid;
+                    }
                 }
 
                 foreach ($node as $v) {
-                    if (is_array($v)) $stack[] = $v;
+                    if (is_array($v)) {
+                        $stack[] = $v;
+                    }
                 }
             }
         }
 
-        return [
-            'name'          => $name,
-            'channelId'     => $channelId,
-            'avatar'        => $avatar,
-            'is_logged_in'  => true,
-            'logged_in'     => true,
-            'auth'          => 'cookie',
-        ];
+        if ($name === '' and $email === '' and $channelId === '' and $handle === '') {
+            return null;
+        }
+
+        if ($channelId === '') {
+            $channelId = yt_cookie_resolve_channel_id($jar);
+        }
+
+        if ($name === '') {
+            $name = $email !== '' ? $email : 'YouTube User';
+        }
+        if ($avatar === '') {
+            $avatar = '/dynamic/pfp/default.png';
+        }
+
+        return array(
+            'name'         => $name,
+            'email'        => $email,
+            'channelId'    => $channelId,
+            'handle'       => $handle,
+            'avatar'       => $avatar,
+            'is_logged_in' => true,
+            'logged_in'    => true,
+            'auth'         => 'cookie',
+        );
     }
 }
-
-// Автозапуск сессии при каждом инклюде
-try {
-    yt_cookie_boot_session();
-    if (!empty($_SESSION['yt_cookie_jar']) && empty($_SESSION['user'])) {
-        $user = yt_cookie_verify_account($_SESSION['yt_cookie_jar']);
-        if ($user) {
-            $_SESSION['user'] = $user;
-            $_SESSION['account'] = $user;
-            $_SESSION['yt_cookie_user'] = $user;
-        }
-    }
-} catch (\Throwable $e) {}
+// No authentication or session mutation happens merely by including this library.

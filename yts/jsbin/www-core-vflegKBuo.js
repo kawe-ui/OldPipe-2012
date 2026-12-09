@@ -1380,6 +1380,8 @@
         (a = ud(a, b, c, !!d)) && wd(a)
     }
     function wd(a) {
+        if (null == a)
+            return;
         "string" == typeof a && (a = [a]);
         x(a, function (a) {
             if (a in sd) {
@@ -2797,7 +2799,13 @@
                         case "JSON":
                             var e = a.responseText
                                 , I = a.getResponseHeader("Content-Type") || "";
-                            e && 0 <= I.indexOf("json") && (j = zf(e));
+                            e && 0 <= I.indexOf("json") && (j = function (t) {
+                                try {
+                                    return window.JSON && JSON.parse ? JSON.parse(t) : zf(t)
+                                } catch (er) {
+                                    return m
+                                }
+                            }(e));
                             break;
                         case "XML":
                             if (e = (e = a.responseXML) ? Jf(e) : m)
@@ -9291,20 +9299,28 @@
     function Tl(a, b, c) {
         this.b = a;
         this.Y = b;
+        this._disposed = !1;
         X("/playlist_ajax", {
             A: {
                 action_get_addto_panel: 1,
                 video_id: this.Y
             },
             o: function (a, b) {
+                if (this._disposed || !b || "string" != typeof b.html)
+                    return;
                 Ul(this, b.html);
                 c()
+            },
+            onError: function (a, b) {
+                window.console && console.error("addto panel failed", a && a.status, b);
+                this._disposed || Fm(0, b)
             },
             D: this
         })
     }
     p = Tl.prototype;
     p.ra = function () {
+        this._disposed = !0;
         Vl(this)
     }
         ;
@@ -9358,9 +9374,11 @@
             "a-z": this.Td,
             "z-a": this.wg
         }[a.currentTarget.value];
+        if (!this.g)
+            return;
         var b = Ta(H("playlist-item", this.g))
             , c = K("playlist-item-favorite", this.g);
-        b.push(c);
+        c && b.push(c);
         a = b.sort(t(a, this));
         var d = document.createDocumentFragment();
         x(a, function (a) {
@@ -9448,7 +9466,7 @@
             a.stopPropagation();
             Zl(this);
             a = P(b, "playlist-id");
-            var c = E("playlist-addto-top-checkbox").checked ? "True" : "False";
+            var c = (E("playlist-addto-top-checkbox") || {}).checked ? "True" : "False";
             y(b, "loading");
             X("/addto_ajax", {
                 method: "POST",
@@ -9477,7 +9495,7 @@
         ;
     function Yl(a) {
         a = K("playlist-video-count", a);
-        a.innerHTML = parseInt(a.innerHTML, 10) + 1
+        a && (a.innerHTML = parseInt(a.innerHTML, 10) + 1)
     }
     p.Ae = function (a) {
         a.preventDefault();
@@ -9516,11 +9534,11 @@
             a.qd = m)
     }
     function Xl(a, b) {
-        a.H.innerHTML = P(b, "title");
+        a.H && (a.H.innerHTML = xa(P(b, "title") || ""));
         var c = a.N;
         a.Gb && U(a.Gb);
         a.Gb = c;
-        T(c);
+        c && T(c);
         W("PLAYLIST_UPDATED")
     }
     p.ze = function () {
@@ -10042,8 +10060,9 @@
         this.P = this.i.split(",");
         da(Sm) || (Sm = B(this.S, "lightweight-panel"));
         (a = K("sign-in", this.S)) ? Q(a, "click", t(this.Te, this)) : (a = {
-            action_get_dropdown: "1"
-        },
+                action_get_dropdown: "1",
+                video_ids: this.i
+            },
             this.g && (a.feature = this.g),
             X("/addto_ajax", {
                 yb: l,
@@ -10051,8 +10070,29 @@
                 method: "GET",
                 D: this,
                 A: a,
+                cg: l,
+                timeout: 1e4,
+                onError: function (a, c) {
+                    var lp = E("addto-list-loading-panel");
+                    if (lp) {
+                        var ep = document.createElement("div");
+                        ep.className = "panel-content";
+                        ep.appendChild(document.createTextNode(c && c.error_message || "Could not load playlists."));
+                        lp.innerHTML = "";
+                        lp.appendChild(ep)
+                    }
+                },
                 o: function (a, c) {
+                    if (!c)
+                        return;
                     this.S.innerHTML = c.html_content || "";
+                    if (!c.html_content) {
+                        var lp = E("addto-list-loading-panel");
+                        if (lp) {
+                            lp.innerHTML = '<span class="panel-content">No playlists available.</span>';
+                        }
+                        return;
+                    }
                     C(this.S, "ie", D);
                     this.Qa();
                     var d = [];
@@ -10119,9 +10159,9 @@
         this.e = this.B.list;
         S(this.B.list, "click", t(this.Wf, this), "yt-uix-button-menu-item");
         this.Ub = K("playlist-save-note", this.B.Fa);
-        Q(this.Ub, "click", t(this.Xf, this));
+        this.Ub && Q(this.Ub, "click", t(this.Xf, this));
         var a = K("close-button", this.S);
-        Q(a, "click", t(this.Vf, this))
+        a && Q(a, "click", t(this.Vf, this))
     }
         ;
     p.Wf = function (a) {
@@ -10165,12 +10205,12 @@
                 break;
             case "playlist":
                 Xm(this, "PL", c),
-                    1 < this.P.length ? Ym(this, b) : Zm(this, b)
+                    Ym(this, b)
         }
     }
         ;
     function Ym(a, b) {
-        K("addto-title", a.B.Jc).innerHTML = b;
+        K("addto-title", a.B.Jc).innerHTML = xa(b);
         z(a.S, "lightweight-panel");
         Um(a, a.B.Jc, l);
         var c = K("close-note", a.S);
@@ -10222,7 +10262,7 @@
         this.gg = l;
         var b = parseInt(Hc(this.Mc), 10);
         Xm(this, "PL", m, a, b);
-        1 < this.P.length ? Wm(this) : Zm(this, a)
+        Ym(this, a)
     }
         ;
     p.Nc = function () {
@@ -10291,7 +10331,7 @@
             f.innerHTML = e.innerHTML;
             dc(e);
             e.appendChild(f);
-            ta(E("addto-note").value) || od(this.Ub, l)
+            E("addto-note") && (ta(E("addto-note").value) || od(this.Ub, l))
         }
         if (!this.k && (d = tc(this.b, "ux-thumb-wrap")))
             (e = K("video-in-quicklist", d)) && ec(e),
@@ -12278,7 +12318,7 @@
     u("yt.www.init", Dp);
     u("yt.www.dispose", Ep);
     Q(window, "load", Dp);
-    Q(window, "unload", Ep);
+    Q(window, "pagehide", Ep);
     u("yt.www.logError", Fp);
     window.onerror = Fp;
     V("init", function () {
@@ -12503,7 +12543,7 @@
         Ro(a)
     });
     u("yt.www.watch.player.addSaveResumeOnUnloadListener", function () {
-        Q(window, "unload", Co)
+        Q(window, "pagehide", Co)
     });
     u("yt.history.enable", function (a, b) {
         var c = wf(b);
@@ -12713,6 +12753,8 @@
         Om(a, b)
     });
     u("yt.www.watch.actions.addto", function (a) {
+        if (P(a, "button-menu-id"))
+            return;
         if (Hm(a) && !zm()) {
             Cm();
             a = E("watch-actions-addto");

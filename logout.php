@@ -1,61 +1,109 @@
 <?php
-@ob_start();
-@ini_set('display_errors', '0');
+declare(strict_types=1);
 
-if (file_exists(__DIR__ . '/api/servermain.php')) {
-    @require_once __DIR__ . '/api/servermain.php';
+require_once __DIR__ . '/includes/config.inc.php';
+
+if (!yt_session_start()) {
+    http_response_code(500);
+    exit('The login session could not be opened.');
 }
 
-if (session_status() === PHP_SESSION_NONE) {
-    if (session_name() !== 'YTSESSID') {
-        @session_name('YTSESSID');
+$continue = (string)($_GET['continue'] ?? $_GET['next'] ?? $_POST['continue'] ?? $_POST['next'] ?? '/');
+if (
+    $continue === ''
+    || $continue[0] !== '/'
+    || str_starts_with($continue, '//')
+    || str_contains($continue, '\\')
+    || preg_match('/[\r\n]/', $continue)
+) {
+    $continue = '/';
+}
+
+function yt_logout_domains(): array
+{
+    $hosts = ['www.youtube.com'];
+    foreach (['HTTP_X_FORWARDED_HOST', 'HTTP_HOST'] as $key) {
+        $h = strtolower(trim(explode(',', (string)($_SERVER[$key] ?? ''))[0]));
+        $h = (string)preg_replace('/:\d+$/', '', $h);
+        if ($h !== '') {
+            $hosts[] = $h;
+        }
     }
-    @session_start();
+
+    $domains = ['']; // host-only кука
+    foreach (array_unique($hosts) as $host) {
+        if (filter_var($host, FILTER_VALIDATE_IP) || !str_contains($host, '.')) {
+            continue; 
+        }
+        $labels = explode('.', $host);
+        while (count($labels) >= 2) {
+            $domains[] = implode('.', $labels);   
+            array_shift($labels);
+        }
+    }
+    return array_values(array_unique($domains));
 }
 
-$_SESSION = [];
-if (ini_get('session.use_cookies')) {
-    $p = session_get_cookie_params();
-    @setcookie(session_name(), '', time() - 42000, $p['path'] ?: '/', $p['domain'] ?? '', isset($_SERVER['HTTPS']), true);
+function yt_logout_secure(): bool
+{
+    $https = (!empty($_SERVER['HTTPS']) && strtolower((string)$_SERVER['HTTPS']) !== 'off')
+        || strtolower((string)($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '')) === 'https';
+    $host = strtolower((string)($_SERVER['HTTP_X_FORWARDED_HOST'] ?? $_SERVER['HTTP_HOST'] ?? ''));
+    return $https || str_contains($host, 'youtube.com');
 }
-@session_unset();
-@session_destroy();
+function yt_expire_cookie(string $name, array $domains, bool $secure): void
+{
+    if (!isset($_COOKIE[$name]) || !preg_match('/^[A-Za-z0-9_\-]+$/', $name)) {
+        return;
+    }
+    $needSecure = $secure || str_starts_with($name, '__Secure-') || str_starts_with($name, '__Host-');
 
-$cookies = [
-    'SID', 'HSID', 'SSID', 'APISID', 'SAPISID',
-    '__Secure-1PAPISID', '__Secure-3PAPISID',
-    '__Secure-1PSID', '__Secure-3PSID',
-    '__Secure-3PSIDCC', '__Secure-3PSIDTS',
-    'LOGIN_INFO', 'PREF', 'VISITOR_INFO1_LIVE', 'YSC', 'CONSENT',
-    'yt_cookie_jar', 'yt_cookie_user', 'yt_local_user', 'user', 'account'
-];
-
-$host = preg_replace('/:\d+$/', '', $_SERVER['HTTP_HOST'] ?? '');
-$secure = isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] === 'on';
-
-foreach ($cookies as $name) {
+    foreach ($domains as $domain) {
+        if (str_starts_with($name, '__Host-') && $domain !== '') {
+            continue;
+        }
+        $h = 'Set-Cookie: ' . $name . '=; Max-Age=0; Path=/';
+        if ($domain !== '') {
+            $h .= '; Domain=' . $domain;
+        }
+        if ($needSecure) {
+            $h .= '; Secure';
+        }
+        header($h, false);
+    }
     unset($_COOKIE[$name]);
-    $domains = ['', $host];
-    if ($host) $domains[] = '.' . $host;
-    
-    foreach (array_unique($domains) as $d) {
-        $opt = ['expires' => time() - 42000, 'path' => '/', 'secure' => $secure, 'httponly' => true, 'samesite' => 'Lax'];
-        if ($d !== '') $opt['domain'] = $d;
-        @setcookie($name, '', $opt);
-    }
-    @setcookie($name, '', time() - 42000, '/');
 }
 
-if (ob_get_length() > 0) @ob_end_clean();
+$domains = yt_logout_domains();
+$secure  = yt_logout_secure();
 
-$redirectTo = '/';
-if (!empty($_GET['next']) && is_string($_GET['next'])) {
-    $next = trim($_GET['next']);
-    if ($next !== '' && $next[0] === '/' && (!isset($next[1]) || $next[1] !== '/')) {
-        $redirectTo = $next;
-    }
+$sessionName = session_name();
+$_SESSION = [];
+session_unset();
+session_destroy();
+
+yt_expire_cookie($sessionName, $domains, $secure);
+
+$authCookies = ['yt_auth'];
+if (function_exists('yt_cookie_names')) {
+    $authCookies = array_merge(
+        $authCookies,
+        array_diff(yt_cookie_names(), ['PREF', 'VISITOR_INFO1_LIVE', 'YSC'])
+    );
+}
+$authCookies = array_unique(array_merge($authCookies, [
+    'SID', 'HSID', 'SSID', 'APISID', 'SAPISID',
+    '__Secure-1PSID', '__Secure-3PSID',
+    '__Secure-1PSIDTS', '__Secure-3PSIDTS',
+    '__Secure-1PSIDCC', '__Secure-3PSIDCC',
+    '__Secure-1PAPISID', '__Secure-3PAPISID',
+    'SIDCC', 'LOGIN_INFO',
+]));
+foreach ($authCookies as $cookieName) {
+    yt_expire_cookie((string)$cookieName, $domains, $secure);
 }
 
-header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
-header('Location: ' . $redirectTo, true, 303);
+header('Cache-Control: no-store, no-cache, must-revalidate');
+header('Pragma: no-cache');
+header('Location: ' . $continue, true, 303);
 exit;

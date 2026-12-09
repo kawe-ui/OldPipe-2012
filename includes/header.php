@@ -251,6 +251,11 @@ Video Manager
 YouTube settings
         </a>
       </li>
+                <li class="masthead-expanded-menu-item">
+        <a href="/flags">
+Flags
+        </a>
+      </li>
     </ul>
   </div>
 

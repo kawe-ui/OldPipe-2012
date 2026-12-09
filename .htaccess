@@ -8,16 +8,36 @@ RewriteRule ^logout$ logout.php [L]
 RewriteRule ^(?:includes|vendor|cache)(?:/|$) - [F,L,NC]
 RewriteRule ^\.git(?:/|$) - [F,L,NC]
 
+# Channel videos tab (must be BEFORE generic channel rule)
 RewriteCond %{REQUEST_FILENAME} !-f
-RewriteRule ^channel/([^/]+)(/.*)?$ channel.php?id=$1 [NC,L,QSA]
+RewriteRule ^channel/([A-Za-z0-9_-]+)/videos/?$ channel_videos.php?id=$1 [NC,L,QSA]
 
+# Channel featured tab
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteRule ^channel/([A-Za-z0-9_-]+)/featured/?$ channel.php?id=$1 [NC,L,QSA]
+
+# Generic channel page (UC… / custom URL)
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteRule ^channel/([^/]+)/?$ channel.php?id=$1 [NC,L,QSA]
+
+# Legacy /user/NAME/videos and /user/NAME
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteRule ^user/([^/]+)/videos/?$ channel_videos.php?id=$1 [NC,L,QSA]
+
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteRule ^user/([^/]+)/?$ channel.php?id=$1 [NC,L,QSA]
+
+# Embed
 RewriteCond %{REQUEST_FILENAME} !-f
 RewriteRule ^embed/([^/]+)(/.*)?$ embed.php?id=$1 [NC,L,QSA]
 
+# Shorts → обычный watch
 RewriteCond %{REQUEST_FILENAME} !-f
-RewriteRule ^user/([^/]+)(/.*)?$ channel.php?id=$1 [NC,L,QSA]
+RewriteRule ^shorts/([A-Za-z0-9_-]{11})/?$ watch.php?v=$1 [NC,L,QSA]
 
+# extensionless PHP
 RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
 RewriteRule ^([^\.]+)$ $1.php [NC,L]
 </IfModule>
 

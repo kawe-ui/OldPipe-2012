@@ -11,7 +11,7 @@
 
 ## Installation
 
-First method:, you download xampp and fiddler. (and it's best to download php 8.5.8 yourself from the official websites) 
+First method: You need to download xampp and fiddler. (and it's best to download php 8.5.8 yourself from the official websites) 
 
 Second method: To install it, you need to put the oldpipe source code in the htdocs folder, and then in Fiddler Classic, u need to go on the tools, options, and u should turn the 3 options, and also you should set up the protocol shown in the screenshot.
 
@@ -21,3 +21,5 @@ Second method: To install it, you need to put the oldpipe source code in the htd
 # Example rule structure (verify against your setup):
  - Match:    REGEX:^https://www.youtube.com/(.*)
  - Action:   http://127.0.0.1/$1
+
+If you want to report a bug, please report bugs on this link. (https://github.com/kawe-ui/OldPipe-2012/issues)

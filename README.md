@@ -96,6 +96,8 @@ Run `scripts/uninstall-unix.sh` to remove OldPipe hosts entries and restore orig
 
 </details>
 
+## Manual Installation
+
 ---
 
 <details>
@@ -127,8 +129,6 @@ If you prefer not to use the automated scripts, here's what you need to do manua
 4. Configure nginx proxy to YouTube/InnerTube API as specified in `docker/nginx/default.conf`.
 
 </details>
-
----
 
 ---
 
@@ -171,10 +171,10 @@ If you prefer not to use the automated scripts, here's what you need to do manua
 If mkcert is not available, you can generate self-signed certificates with OpenSSL:
 
 ```bash
-openssl req -x509 -newkey rsa:2048 \\
-    -keyout docker/nginx/certs/localhost-key.pem \\
-    -out docker/nginx/certs/localhost.pem \\
-    -days 365 -nodes \\
+openssl req -x509 -newkey rsa:2048 \
+    -keyout docker/nginx/certs/localhost-key.pem \
+    -out docker/nginx/certs/localhost.pem \
+    -days 365 -nodes \
     -subj "/CN=localhost"
 ```
 

@@ -1,67 +1,87 @@
-const express = require('express');
 const http = require('http');
-const { URL } = require('url');
+const https = require('https');
+const url = require('url');
 
-const app = express();
 const PORT = process.env.PORT || 3000;
+const UPSTREAM_URL = process.env.UPSTREAM_URL || 'https://www.youtube.com';
 
-app.use('/web/api/youtube/proxy', (req, res) => {
-  const target = new URL('https://www.youtube.com');
-  target.pathname = req.originalUrl.replace('/web/api/youtube/proxy', '');
+const server = http.createServer((req, res) => {
+  const parsed = url.parse(req.url, true);
 
-  const proxyReq = http.request({
-    hostname: target.hostname,
+  // Route only requests starting with /web/api
+  if (!parsed.pathname.startsWith('/web/api')) {
+    res.statusCode = 404;
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ error: 'Not found' }));
+    return;
+  }
+
+  // Build upstream URL
+  const upstream = new URL(UPSTREAM_URL);
+  upstream.pathname = parsed.pathname;
+  upstream.search = parsed.search;
+
+  // Sanitize headers
+  const upstreamHeaders = {};
+  for (const [key, value] of Object.entries(req.headers)) {
+    if (key.toLowerCase() === 'content-length' || key.toLowerCase() === 'connection') {
+      continue; // drop content-length and hop-by-hop headers
+    }
+    if (key.toLowerCase() === 'transfer-encoding') {
+      continue; // drop transfer-encoding
+    }
+    if (key.toLowerCase() === 'host') {
+      upstreamHeaders['Host'] = upstream.hostname;
+      continue;
+    }
+    upstreamHeaders[key] = value;
+  }
+  upstreamHeaders['Host'] = upstream.hostname;
+
+  // Forward upstream request over HTTPS
+  const proxyReq = https.request({
+    hostname: upstream.hostname,
     port: 443,
-    path: target.pathname + req.query.string,
+    path: upstream.pathname + upstream.search,
     method: req.method,
-    headers: {
-      'Host': target.hostname,
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-      'Accept': '*/*',
-      'Accept-Language': 'en-US,en;q=0.5',
-      'Referer': 'https://www.youtube.com/',
-      'Origin': 'https://www.youtube.com',
-    },
+    headers: upstreamHeaders,
     agent: false
   }, (proxyRes) => {
-    let data = '';
+    // Forward status code
+    res.statusCode = proxyRes.statusCode;
 
-    proxyRes.on('data', chunk => data += chunk);
-
-    proxyRes.on('end', () => {
-      res.set('Content-Type', proxyRes.headers['content-type'] || 'application/json');
-      res.set('Access-Control-Allow-Origin', '*');
-      res.set('Access-Control-Expose-Headers', 'Content-Range, Accept-Ranges');
-
-      if (req.headers.range) {
-        res.set('Accept-Ranges', 'bytes');
+    // Forward headers minus transfer-encoding
+    for (const [key, value] of Object.entries(proxyRes.headers)) {
+      if (key.toLowerCase() !== 'transfer-encoding') {
+        res.setHeader(key, value);
       }
+    }
 
-      res.status(proxyRes.statusCode).send(data);
+    // Pipe response body (no buffering, Range 206 works)
+    proxyRes.pipe(res);
+
+    proxyRes.on('error', (e) => {
+      if (!res.headersSent) {
+        res.statusCode = 502;
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ error: 'Upstream error', details: e.message }));
+      }
     });
   });
 
   proxyReq.on('error', (e) => {
-    res.status(500).send({ error: 'Upstream request failed', details: e.message });
+    if (!res.headersSent) {
+      res.statusCode = 502;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ error: 'Upstream request failed', details: e.message }));
+    }
   });
 
-  const headers = { ...req.headers };
-  delete headers['transfer-encoding'];
-  delete headers['content-length'];
-  proxyReq.setHeader('Host', target.hostname);
-  proxyReq.setHeader('Connection', 'keep-alive');
-  proxyReq.end();
+  // Pipe request body upstream (no buffering)
+  req.pipe(proxyReq);
 });
 
-app.get('/health', (req, res) => {
-  res.json({ status: 'ok', uptime: process.uptime() });
-});
-
-app.use((req, res) => {
-  res.status(404).json({ error: 'Not found' });
-});
-
-app.listen(PORT, () => {
+server.listen(PORT, () => {
   console.log(`Proxy listening on http://localhost:${PORT}`);
-  console.log('Route: /web/api/youtube/proxy -> https://www.youtube.com');
+  console.upstream = UPSTREAM_URL;
 });

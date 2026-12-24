@@ -4,7 +4,7 @@ OldPipe is a 2012 Cosmic Panda (YouTube 2012) Frontend project that is built usi
 
 ![OldPipe logo](assets/logo/OldPipe.png)
 
-![PHP](https://img.shields.io/badge/PHP-8.2-blue?style=for-the-badge)
+![PHP](https://img.shields.io/badge/PHP-8.5.8-blue?style=for-the-badge)
 ![Docker](https://img.shields.io/badge/Docker-20.10-green?style=for-the-badge)
 
 ## Table of Contents

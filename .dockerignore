@@ -1,0 +1,17 @@
+# Docker build ignore file for OldPipe
+
+# Ignore local files and directories
+.git
+.env
+vendor
+composer.json
+composer.lock
+.htmlcoverage
+.DS_Store
+node_modules
+*.log
+
+# But keep docker-related dirs
+docker/
+scripts/
+nginx/certs/

@@ -1,0 +1,52 @@
+version: '3.8'
+
+services:
+  # Nginx Reverse Proxy
+  proxy:
+    build: docker/nginx
+    image: oldpipe-proxy:latest
+    container_name: oldpipe-proxy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./html:/var/www/html:ro
+      - ./docker/nginx/certs:/etc/nginx/certs:ro
+      - ./docker/nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+    environment:
+      - PHP_UPSTREAM_ADDRESS=php-fpm:9000
+      - PROXY_TYPE=nginx
+    networks:
+      - oldpipe-net
+
+  # PHP-FPM
+  php-fpm:
+    build: docker/php
+    image: oldpipe-php-fpm:latest
+    container_name: oldpipe-php-fpm
+    restart: unless-stopped
+    working_dir: /var/www/html
+    volumes:
+      - ./:/var/www/html:delegated
+      - ./composer.json:/var/www/html/composer.json:ro
+      - ./composer.lock:/var/www/html/composer.lock:ro
+    environment:
+      - VENDOR_INSTALLED=1
+    networks:
+      - oldpipe-net
+
+  # Optional Node.js service
+  node:
+    build: docker/node
+    image: oldpipe-node:latest
+    container_name: oldpipe-node
+    restart: unless-stopped
+    environment:
+      - NODE_ENV=development
+    networks:
+      - oldpipe-net
+
+networks:
+  oldpipe-net:
+    driver: bridge

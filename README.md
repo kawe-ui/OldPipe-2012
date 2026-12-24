@@ -32,6 +32,9 @@ docker compose up -d --build
 # 3. Open your browser (Windows; on Linux/macOS open http://localhost)
 start http://localhost
 ```
+In Docker, you don't need to download PHP separately—it comes with the image when you run `docker compose up -d --build` (or `docker compose pull`, if the image is already built).
+
+If you need a specific version or tag, check `docker-compose.yml` (or `Dockerfile`) and change the image there (for example, to `8.5` or your own). If exact `8.5.8` isn't available in pre-built images, use the closest `8.5` tag or build it manually in a `Dockerfile`—though it's usually easier to stick with a pre-built image and save yourself the hassle.
 
 ### Environment Variables
 
@@ -85,6 +88,8 @@ Second method: To install it, you need to put the oldpipe source code in the htd
 - Git
 - Docker (Docker Desktop, Colima, or OrbStack)
 - Node.js (optional)
+- XAMPP | Fiddler 
+- php 8.5.8
 
 ### Installation Steps
 1. Run `scripts/install-unix.sh` (idempotent, checks prerequisites)

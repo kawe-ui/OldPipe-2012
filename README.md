@@ -1,4 +1,4 @@
-﻿# OldPipe
+# OldPipe
 
 OldPipe is a 2012 Cosmic Panda (YouTube 2012) Frontend project that is built using the InnerTube API, and also uses `yt-dlp`, `ffmpeg`, proxy with router and a lot of other stuff.
 
@@ -171,10 +171,10 @@ If you prefer not to use the automated scripts, here's what you need to do manua
 If mkcert is not available, you can generate self-signed certificates with OpenSSL:
 
 ```bash
-openssl req -x509 -newkey rsa:2048 \
-    -keyout docker/nginx/certs/localhost-key.pem \
-    -out docker/nginx/certs/localhost.pem \
-    -days 365 -nodes \
+openssl req -x509 -newkey rsa:2048 \\
+    -keyout docker/nginx/certs/localhost-key.pem \\
+    -out docker/nginx/certs/localhost.pem \\
+    -days 365 -nodes \\
     -subj "/CN=localhost"
 ```
 

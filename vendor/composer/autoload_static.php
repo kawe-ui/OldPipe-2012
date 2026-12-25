@@ -58,6 +58,16 @@ class ComposerStaticInit3180b8cfa504da2055e04ffab961cf36
         ),
     );
 
+    public static $prefixesPsr0 = array (
+        'B' =>
+        array (
+            'Bramus' =>
+            array (
+                0 => __DIR__ . '/..' . '/bramus/router/src',
+            ),
+        ),
+    );
+
     public static $classMap = array (
         'Composer\\InstalledVersions' => __DIR__ . '/..' . '/composer/InstalledVersions.php',
     );
@@ -67,6 +77,7 @@ class ComposerStaticInit3180b8cfa504da2055e04ffab961cf36
         return \Closure::bind(function () use ($loader) {
             $loader->prefixLengthsPsr4 = ComposerStaticInit3180b8cfa504da2055e04ffab961cf36::$prefixLengthsPsr4;
             $loader->prefixDirsPsr4 = ComposerStaticInit3180b8cfa504da2055e04ffab961cf36::$prefixDirsPsr4;
+            $loader->prefixesPsr0 = ComposerStaticInit3180b8cfa504da2055e04ffab961cf36::$prefixesPsr0;
             $loader->classMap = ComposerStaticInit3180b8cfa504da2055e04ffab961cf36::$classMap;
 
         }, null, ClassLoader::class);

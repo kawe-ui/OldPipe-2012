@@ -1,0 +1,29 @@
+Options -Indexes -MultiViews
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    # Deny direct access to server-side directories.
+    RewriteRule ^(?:includes|models|controllers|views|router|vendor|cache|private|scripts)(?:/|$) - [F,L,NC]
+    RewriteRule ^\.git(?:/|$) - [F,L,NC]
+
+    # Application URLs owned by the front controller.
+    RewriteRule ^(?:logout|ServiceLogin|ServiceLoginAuth|SignUp)/?$ index.php [L,QSA]
+    RewriteRule ^(?:channel|user|embed|shorts)/ index.php [L,QSA]
+    RewriteRule ^feeds/api/ index.php [L,QSA]
+    RewriteRule ^api/ index.php [L,QSA]
+
+    # Serve real files and directories as-is (static assets, legacy pages).
+    RewriteCond %{REQUEST_FILENAME} -f [OR]
+    RewriteCond %{REQUEST_FILENAME} -d
+    RewriteRule ^ - [L]
+
+    # Everything else goes to the front controller.
+    RewriteRule ^ index.php [L,QSA]
+</IfModule>
+
+<IfModule mod_authz_core.c>
+    <FilesMatch "\.(?:inc|env|ini|log|sql|bak|dist)$">
+        Require all denied
+    </FilesMatch>
+</IfModule>

@@ -1,14 +1,9 @@
 {
-  "repositories": [
-    {
-      "type": "vcs",
-      "url": "https://github.com/yukiscoffee/coffeerequest"
-    }
-  ],
   "minimum-stability": "dev",
   "prefer-stable": true,
   "require": {
     "guzzlehttp/guzzle": "^7.10",
-    "bluelibraries/dns": "^1.1"
+    "bluelibraries/dns": "^1.1",
+    "bramus/router": "^1.6"
   }
 }

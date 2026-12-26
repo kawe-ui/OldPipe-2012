@@ -1,10 +1,4 @@
 <?php
-/**
- * /dynamic/pfp/pfp.php?u=<url>  — прокси аватарок (YouTube / Google / любые http)
- * /dynamic/pfp/default.png      — раздаётся как статика или этим же скриптом ?default=1
- *
- * Кэш: /dynamic/pfp/cache/<hash>
- */
 declare(strict_types=1);
 
 $cacheDir = __DIR__ . '/cache';
@@ -44,7 +38,6 @@ $allow = (
     || (substr($host, -9) === '.ytimg.com' || $host === 'ytimg.com')
     || (substr($host, -11) === '.google.com' || $host === 'google.com')
     || (substr($host, -11) === '.gstatic.com' || $host === 'gstatic.com')
-    || preg_match('#^[a-z0-9.-]+$#', $host)
 );
 if (!$allow || $host === '') {
     http_response_code(403);
@@ -72,11 +65,11 @@ if (is_file($cacheFile) && (time() - filemtime($cacheFile)) < $ttl) {
 $ch = curl_init($u);
 curl_setopt_array($ch, [
     CURLOPT_RETURNTRANSFER => true,
-    CURLOPT_FOLLOWLOCATION => true,
+    CURLOPT_FOLLOWLOCATION => false,
     CURLOPT_TIMEOUT        => 10,
     CURLOPT_USERAGENT      => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-    CURLOPT_SSL_VERIFYPEER => false,
-    CURLOPT_SSL_VERIFYHOST => 0,
+    CURLOPT_SSL_VERIFYPEER => true,
+    CURLOPT_SSL_VERIFYHOST => 2,
 ]);
 $body = curl_exec($ch);
 $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
@@ -97,11 +90,12 @@ if ($code < 200 || $code >= 300 || !is_string($body) || $body === '') {
 }
 
 // Нормализуем content-type
-if ($ctype === '' || stripos($ctype, 'image/') === false) {
+$ctype = strtolower(trim(explode(';', $ctype)[0]));
+$types = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
+if (!in_array($ctype, $types, true)) {
     $ctype = 'image/jpeg';
-} else {
-    $ctype = explode(';', $ctype)[0];
 }
+header('X-Content-Type-Options: nosniff');
 
 @file_put_contents($cacheFile, $body);
 @file_put_contents($metaFile, json_encode(['ctype' => $ctype, 'src' => $u]));

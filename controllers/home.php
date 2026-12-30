@@ -596,7 +596,7 @@ require_once $_SERVER['DOCUMENT_ROOT'] . '/includes/ytactions.inc.php';
 
           <div class="guide-layout-container enable-fancy-subscribe-button" bis_skin_checked="1">
             <div class="guide-container" bis_skin_checked="1">
-              <?php if ($ytLoggedIn): // залогиненному — «Browse channels», как в 2012 ?>
+              <?php if ($ytLoggedIn): ?>
               <div id="guide-builder-promo" bis_skin_checked="1">
                 <div id="guide-builder-promo-buttons" bis_skin_checked="1">
                   <button href="/channels?feature=promo" type="button" class=" yt-uix-button yt-uix-button-primary"
@@ -641,7 +641,7 @@ require_once $_SERVER['DOCUMENT_ROOT'] . '/includes/ytactions.inc.php';
               <?php endif; ?>
               <div class="guide" bis_skin_checked="1">
 
-                <?php if ($ytLoggedIn): // ─── ГАЙД ЗАЛОГИНЕННОГО: канал + подписки + From YouTube ─── ?>
+                <?php if ($ytLoggedIn): ?>
                 <div id="channel">
                   <span id="channel-thumb">
                     <a href="<?php echo htmlspecialchars($ytUserChannel) ?>" class="yt-user-photo ">
@@ -998,14 +998,12 @@ require_once $_SERVER['DOCUMENT_ROOT'] . '/includes/ytactions.inc.php';
               <h3 class="sidebar-module-header">
                 Spotlight
               </h3>
-              <h2>The 2012 U.S. Presidential Campaign</h2>
+              <h2>Latest videos from the main YouTube channel</h2>
               <p class="sidebar-module-description">
-                With Election Day just around the corner in the United States, we look back at some of the most
-                talked-about moments from this cycle's campaign for president. From Big Bird to the 47 percent, these
-                videos helped drive the mainstream media conversation.
+              Discover videos from the main YouTube channel for new content, updates and more. Uploaded from time to time.
               </p>
               <p class="sidebar-module-description">
-                Presented by: <a href="/politics" bis_skin_checked="1">politics</a>
+                Presented by: <a href="/@YouTube" bis_skin_checked="1">YouTube</a>
               </p>
               <?php $sidebarList = $spotlightVideos; ?>
               <ul>
@@ -1112,6 +1110,14 @@ require_once $_SERVER['DOCUMENT_ROOT'] . '/includes/ytactions.inc.php';
                                 $fiViewsLabel = ($fiNum !== '' ? $fiNum : '0') . ' views';
                             }
                         }
+                        // Live badge
+                        if ($fiLive && !isset($fi['badges'])) {
+                            $fi['badges'] = [];
+                            $fi['badges'][] = [
+                                'class' => 'yt-badge-live',
+                                'text' => 'live now'
+                            ];
+                        }
                       ?>
                       <li>
                         <div class="feed-item-container  first " data-channel-key="UCR2A9ZNliJfgC66IvIpe-Zw"
@@ -1209,7 +1215,12 @@ require_once $_SERVER['DOCUMENT_ROOT'] . '/includes/ytactions.inc.php';
                                   <?php if (!empty($fi['badges'])): ?>
                                   <div class="feed-item-badges">
                                     <?php foreach ($fi['badges'] as $badge): ?>
-                                    <span class="<?= htmlspecialchars($badge['class'], ENT_QUOTES, 'UTF-8') ?>"><?= htmlspecialchars($badge['text'], ENT_QUOTES, 'UTF-8') ?></span>
+                                    <span class="<?= htmlspecialchars($badge['class'], ENT_QUOTES, 'UTF-8') ?>">
+                                      <?php if ($badge['class'] === 'yt-badge-live'): ?>
+                                        <img src="//web.archive.org/web/20121017153654im_/http://s.ytimg.com/yts/img/pixel-vfl3z5WfW.gif" width="14" height="14" alt="live now">
+                                      <?php endif; ?>
+                                      live now
+                                    </span>
                                     <?php endforeach; ?>
                                   </div>
                                   <?php endif; ?>

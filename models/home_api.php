@@ -255,14 +255,14 @@ function is_bad_avatar(string $url): bool
     }
     $url = strtolower($url);
     $bad = [
-        'default',
+        'pfp/default.png',
         'placeholder',
         'pixel-vfl',
-        's88-c-k-c0x00ffffff-no-rj',
         'no_photo',
         'yt3.ggpht.com/a/default',
         '/default.jpg',
         'default-user',
+        'maxresdefault',
     ];
     foreach ($bad as $b) {
         if (str_contains($url, $b)) {
@@ -451,9 +451,6 @@ function _op_batch_channel_avatars(array $channelIds, int $timeout = 4): array
             if (is_array($raw)) {
                 $avatar = _op_extract_avatar_from_browse($raw);
             }
-        }
-        if (function_exists('default_avatar')) {
-            $avatar = default_avatar($avatar);
         }
         $avatar = _op_normalize_avatar_url($avatar);
         if ($avatar !== '' && !is_bad_avatar($avatar)) {
@@ -991,16 +988,19 @@ function _op_extract_next_meta(array $data): array
             if (!is_array($item)) {
                 continue;
             }
+            // Primary info renderer (views, isLive)
             if (isset($item['videoPrimaryInfoRenderer'])) {
                 $pi = $item['videoPrimaryInfoRenderer'];
-                $vRaw = _op_feed_text($pi['viewCount']['videoViewCountRenderer']['viewCount'] ?? null);
-                if ($vRaw === '') {
-                    $vRaw = _op_feed_text($pi['viewCount']['videoViewCountRenderer']['shortViewCount'] ?? null);
+                // Extract views from viewCountText or shortViewCountText
+                foreach (['viewCount', 'shortViewCount'] as $vcKey) {
+                    $vtxt = _op_feed_text($pi['viewCount']['videoViewCountRenderer'][$vcKey] ?? null);
+                    $n = _op_parse_view_count($vtxt);
+                    if ($n > 0) {
+                        $out['views'] = $n;
+                        break;
+                    }
                 }
-                $digits = preg_replace('/\D+/', '', $vRaw) ?? '';
-                if ($digits !== '' && $digits !== '0') {
-                    $out['views'] = (int) $digits;
-                }
+                // Check for live status
                 if (!empty($pi['dateText'])) {
                     $dt = strtolower(_op_feed_text($pi['dateText']));
                     if (str_contains($dt, 'live') || str_contains($dt, 'watching')) {
@@ -1009,27 +1009,30 @@ function _op_extract_next_meta(array $data): array
                     }
                 }
             }
+            // Secondary info renderer (description, author, authorId, authorAvatar)
             if (isset($item['videoSecondaryInfoRenderer'])) {
                 $si = $item['videoSecondaryInfoRenderer'];
-                $desc = '';
-                if (isset($si['attributedDescription']['content']) && is_string($si['attributedDescription']['content'])) {
-                    $desc = $si['attributedDescription']['content'];
-                } elseif (isset($si['description'])) {
-                    $desc = _op_feed_text($si['description']);
+                // Try attributedDescription first, then description
+                $desc = _op_feed_text($si['attributedDescription'] ?? null);
+                if ($desc === '') {
+                    $desc = _op_feed_text($si['description'] ?? null);
                 }
                 if (trim($desc) !== '') {
                     $out['description'] = _op_clean_text($desc, 160);
                 }
 
+                // Extract author from owner
                 $owner = $si['owner']['videoOwnerRenderer'] ?? [];
                 $author = _op_clean_author(_op_feed_text($owner['title'] ?? null));
                 if ($author !== '') {
                     $out['author'] = $author;
                 }
+                // Extract authorId from navigationEndpoint browseId
                 $aid = (string) ($owner['navigationEndpoint']['browseEndpoint']['browseId'] ?? '');
                 if (preg_match('/^UC[A-Za-z0-9_-]{22}$/', $aid)) {
                     $out['authorId'] = $aid;
                 }
+                // Extract authorAvatar from owner thumbnail
                 $thumbs = $owner['thumbnail']['thumbnails'] ?? [];
                 if (is_array($thumbs) && $thumbs !== []) {
                     $av = _op_pick_thumb_url($thumbs);
@@ -1037,41 +1040,30 @@ function _op_extract_next_meta(array $data): array
                         $out['authorAvatar'] = $av;
                     }
                 }
-            }
-        }
-    }
-
-    if ($out['author'] === '' || $out['authorAvatar'] === '' || $out['description'] === '' || empty($out['badges'])) {
-        $extra = _op_feed_extra($data);
-        if ($out['author'] === '' && $extra['author'] !== '') {
-            $out['author'] = $extra['author'];
-        }
-        if ($out['authorId'] === '' && $extra['authorId'] !== '') {
-            $out['authorId'] = $extra['authorId'];
-        }
-        if ($out['description'] === '' && $extra['description'] !== '') {
-            $out['description'] = $extra['description'];
-        }
-        if ($out['views'] <= 0 && $extra['views'] !== '') {
-            $out['views'] = _op_parse_view_count($extra['views']);
-        }
-        if (!empty($extra['isLive'])) {
-            $out['isLive'] = true;
-            $out['duration'] = 'LIVE';
-        }
-        if (!empty($extra['isUpcoming'])) {
-            $out['isUpcoming'] = true;
-        }
-        if (!empty($extra['badges']) && empty($out['badges'])) {
-            $out['badges'] = $extra['badges'];
-        }
-        if ($out['authorAvatar'] === '') {
-            $thumbs = _op_feed_find($data, ['channelThumbnail', 'avatar']);
-            $tList = is_array($thumbs) ? ($thumbs['thumbnails'] ?? ($thumbs['sources'] ?? $thumbs)) : [];
-            if (is_array($tList) && $tList !== []) {
-                $av = _op_pick_thumb_url($tList);
-                if ($av !== '') {
-                    $out['authorAvatar'] = $av;
+                // Совместные видео ("X and 2 more"): берём первый канал из списка участников
+                if ($out['authorId'] === '') {
+                    $first = _op_feed_find($owner, ['listItemViewModel']);
+                    if (is_array($first)) {
+                        $cid = _op_feed_find($first, ['browseId']);
+                        if (is_string($cid) && preg_match('/^UC[A-Za-z0-9_-]{22}$/', $cid)) {
+                            $out['authorId'] = $cid;
+                            $src = _op_feed_find($first, ['avatarViewModel']);
+                            $av = _op_pick_thumb_url($src['image']['sources'] ?? []);
+                            if ($av !== '') {
+                                $out['authorAvatar'] = $av;
+                            }
+                        }
+                    }
+                }
+                // Additional fallback: check for avatar in metadata
+                if ($out['authorAvatar'] === '') {
+                    $av2 = $si['owner']['avatar']['thumbnails'] ?? null;
+                    if (is_array($av2) && $av2 !== []) {
+                        $av2 = _op_pick_thumb_url($av2);
+                        if ($av2 !== '') {
+                            $out['authorAvatar'] = $av2;
+                        }
+                    }
                 }
             }
         }
@@ -1546,7 +1538,7 @@ function _op_finalize_feed(array &$videos, int $limit = 120): void
             continue;
         }
         $channelIds[$aid] = true;
-        if (count($channelIds) >= 24) {
+        if (count($channelIds) >= 60) {
             break;
         }
     }
@@ -1790,6 +1782,17 @@ $__visKey = $__visRaw !== '' ? _op_visitor_key($__visRaw) : '';
 $__slot   = $__visKey !== '' ? (int) (crc32($__visKey) % 24) : 0;
 $GLOBALS['_op_visitor_raw'] = $__visRaw;
 $GLOBALS['_op_home_slot']   = $__slot;
+
+// Function: check if request comes from a bot/crawler based on User-Agent string.
+// Returns true if the request is from a bot, false otherwise.
+// Used to determine whether to use shared visitor cache for non-browser clients.
+if (!function_exists('_op_is_bot')) {
+    function _op_is_bot(): bool
+    {
+        $ua = (string) ($_SERVER['HTTP_USER_AGENT'] ?? '');
+        return $ua === '' || (bool) preg_match('/bot|crawl|spider|slurp|curl|wget|python|httpclient|monitor|headless/i', $ua);
+    }
+}
 
 // Cache key: keep the request's own visitor when present, otherwise fall back to
 // the shared on-disk visitor id that _op_acquire_visitor() uses when cookies

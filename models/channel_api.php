@@ -29,6 +29,44 @@ $channelPlaylists    = [];
 $channelFeatured     = null;
 $channelIsSubscribed = false;
 
+if (!function_exists('is_bad_avatar')) {
+    function is_bad_avatar(string $url): bool
+    {
+        if ($url === '') {
+            return true;
+        }
+        $url = strtolower($url);
+        $bad = [
+            'placeholder',
+            'pixel-vfl',
+            'no_photo',
+            'yt3.ggpht.com/a/default',
+            '/default.jpg',
+            'default-user',
+        ];
+        foreach ($bad as $b) {
+            if (str_contains($url, $b)) {
+                return true;
+            }
+        }
+        return false;
+    }
+}
+
+if (!function_exists('yt_direct_avatar')) {
+    // Возвращает прямую ссылку на аватар, без прокси pfp.php (в том числе из старого кэша)
+    function yt_direct_avatar(?string $url): string
+    {
+        $url = trim((string)$url);
+        if (str_contains($url, '/dynamic/pfp/pfp.php?')) {
+            parse_str((string)parse_url($url, PHP_URL_QUERY), $q);
+            $url = is_string($q['u'] ?? null) ? $q['u'] : '';
+        }
+        if (str_starts_with($url, '//')) $url = 'https:' . $url;
+        return $url !== '' ? $url : '/dynamic/pfp/default.png';
+    }
+}
+
 if (empty($channel_id)) {
     $channel_id = $_GET['id'] ?? '';
 }
@@ -293,6 +331,7 @@ function _ch_collect_videos(array $node, array &$out, string $chTitle, string $c
             if (($p['authorId'] ?? '') === '') {
                 $p['authorId'] = $chId;
             }
+            $isShort = !empty($p['isShort']) || (isset($p['isSidecar']) && !$p['isSidecar']);
             $out[] = [
                 'id'        => $p['id'],
                 'title'     => $p['title'],
@@ -304,7 +343,7 @@ function _ch_collect_videos(array $node, array &$out, string $chTitle, string $c
                 'authorId'  => $p['authorId'],
                 'type'      => $p['type'] ?? 'video',
                 'isLive'    => !empty($p['isLive']),
-                'isShort'   => !empty($p['isShort']),
+                'isShort'   => $isShort,
             ];
             if (count($out) >= 40) {
                 return;
@@ -315,6 +354,32 @@ function _ch_collect_videos(array $node, array &$out, string $chTitle, string $c
 
     foreach ($node as $k => $v) {
         if (!is_array($v)) {
+            continue;
+        }
+        // Handle Shorts renderer
+        if ($k === 'shortsVideoRenderer') {
+            $id = $v['videoId'] ?? '';
+            if (!preg_match('/^[A-Za-z0-9_-]{11}$/', (string) $id)) {
+                continue;
+            }
+            $title = $v['title']['simpleText'] ?? (function_exists('runs_to_text') ? runs_to_text($v['title']['runs'] ?? []) : '');
+            if (trim((string) $title) === '') {
+                continue;
+            }
+            $thumb = (function_exists('best_thumb') ? best_thumb($v['thumbnail']['thumbnails'] ?? []) : '')
+                ?: "https://i.ytimg.com/vi/{$id}/mqdefault.jpg";
+            $out[] = [
+                'id' => $id, 'title' => $title,
+                'views'     => function_exists('expand_count') ? expand_count($v['viewCountText']['simpleText'] ?? '') : ($v['viewCountText']['simpleText'] ?? ''),
+                'ago'       => $v['publishedTimeText']['simpleText'] ?? '',
+                'thumbnail' => $thumb,
+                'duration'  => $v['lengthText']['simpleText'] ?? '',
+                'author'    => $chTitle, 'authorId' => $chId,
+                'type' => 'video', 'isLive' => false, 'isShort' => true,
+            ];
+            if (count($out) >= 40) {
+                return;
+            }
             continue;
         }
         if ($k === 'lockupViewModel' && ($v['contentType'] ?? '') === 'LOCKUP_CONTENT_TYPE_VIDEO') {
@@ -418,7 +483,26 @@ function ch_fetch(string $rawId): array
     if ($meta === null || empty($meta['title'])) {
         return $fail('not_found', 'This channel does not exist.');
     }
+    $avatar = '';
+    $cands = [];
+    $cands[] = $meta['avatar']['thumbnails'] ?? null;
+    $cands[] = $meta['avatar']['decoratedAvatarViewModel']['avatarViewModel']['image']['sources'] ?? null;
+    $cands[] = $meta['avatar']['image']['sources'] ?? null;
+    $cands[] = $raw['header']['c4TabbedHeaderRenderer']['avatar']['thumbnails'] ?? null;
+    $cands[] = $raw['header']['pageHeaderRenderer']['content']['pageHeaderViewModel']['image']['sources'] ?? null;
+    $cands[] = $raw['header']['pageHeaderRenderer']['content']['pageHeaderViewModel']['image']
+    ['decoratedAvatarViewModel']['avatar']['avatarViewModel']['image']['sources'] ?? null;
+    $cands[] = $raw['header']['interactiveTabbedHeaderRenderer']['avatar']['thumbnails'] ?? null;
 
+    foreach ($cands as $thumbs) {
+        if (!is_array($thumbs) || $thumbs == []) continue;
+        $u = function_exists('best_thumb') ? (string)best_thumb($thumbs) : '';
+        if ($u !== '' && !is_bad_avatar($u)) {
+            $avatar = $u;
+            break;
+        }
+    }
+    $avatar = yt_direct_avatar($avatar);
     $out = [
         'exists'        => true,
         'error'         => '',
@@ -428,9 +512,7 @@ function ch_fetch(string $rawId): array
         'description'   => $meta['description'] ?? '',
         'keywords'      => $meta['keywords'] ?? '',
         'vanityUrl'     => $meta['vanityChannelUrl'] ?? '',
-        'avatar'        => function_exists('default_avatar')
-            ? default_avatar(function_exists('best_thumb') ? best_thumb($meta['avatar']['thumbnails'] ?? []) : '')
-            : '',
+        'avatar'        => $avatar,
         'banner'        => '',
         'subscribers'   => '',
         'videoCount'    => '',
@@ -479,20 +561,27 @@ function ch_fetch(string $rawId): array
             }
             $lv = $lnk['channelExternalLinkViewModel'] ?? null;
             if ($lv === null) {
+                // Try alternative link structure
+                $lv = $lnk['link'] ?? null;
+            }
+            if ($lv === null || !is_array($lv)) {
                 continue;
             }
-            $text = $lv['link']['content'] ?? '';
-            $url  = _ch_unwrap_link(
-                $lv['link']['commandRuns'][0]['onTap']['innertubeCommand']['commandMetadata']['webCommandMetadata']['url'] ?? ''
-            );
+            $text = $lv['content'] ?? ($lv['label'] ?? '');
+            $url  = $lv['url'] ?? ($lv['command'] ?? '');
             if ($url === '' && $text !== '') {
                 $url = 'http://' . ltrim($text, '/');
             }
             if ($url === '') {
                 continue;
             }
+            // Unwrap redirect links
+            $url = _ch_unwrap_link($url);
+            if ($url === '') {
+                continue;
+            }
             $out['links'][] = [
-                'title'  => $lv['title']['content'] ?? $text,
+                'title'  => $lv['title'] ?? ($lv['name'] ?? $text),
                 'text'   => $text !== '' ? $text : $url,
                 'url'    => $url,
                 'domain' => parse_url($url, PHP_URL_HOST) ?: '',
@@ -582,8 +671,8 @@ if ($channel_id === '') {
         $channelDescription  = $d['description'];
         $channelKeywords     = $d['keywords'];
         $channelVanityUrl    = $d['vanityUrl'];
-        $channelAvatar       = $d['avatar'];
-        $channelBanner       = $d['banner'];
+        $channelAvatar       = yt_direct_avatar($d['avatar']);
+        $channelBanner       = preg_replace('#^((?:https:)?//[^?]*(?:ggpht|googleusercontent)\.com/[^?]*?)=[^/]*$#', '$1=w2560', (string)$d['banner']);
         $channelSubscribers  = $d['subscribers'];
         $channelVideoCountCh = $d['videoCount'];
         $channelTotalViews   = $d['totalViews'];

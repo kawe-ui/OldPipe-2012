@@ -32,13 +32,13 @@ if ($u === '' || !preg_match('#^https?://#i', $u)) {
 
 // Только картинки с доверенных хостов + общий https
 $host = strtolower((string)(parse_url($u, PHP_URL_HOST) ?? ''));
-$allow = false;
-foreach (['ggpht.com', 'googleusercontent.com', 'ytimg.com', 'google.com', 'gstatic.com'] as $domain) {
-    if ($host === $domain || str_ends_with($host, '.' . $domain)) {
-        $allow = true;
-        break;
-    }
-}
+$allow = (
+    (substr($host, -10) === '.ggpht.com' || $host === 'ggpht.com')
+    || (substr($host, -21) === '.googleusercontent.com' || $host === 'googleusercontent.com')
+    || (substr($host, -9) === '.ytimg.com' || $host === 'ytimg.com')
+    || (substr($host, -11) === '.google.com' || $host === 'google.com')
+    || (substr($host, -11) === '.gstatic.com' || $host === 'gstatic.com')
+);
 if (!$allow || $host === '') {
     http_response_code(403);
     exit;

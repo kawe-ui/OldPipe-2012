@@ -837,9 +837,21 @@ $videoAuthorId  = $videoDetails['channelId'] ?? null;
 $videoAuthor    = $videoDetails['author'] ?? null;
 $videoAuthorUrl = $videoAuthorId ? '/channel/' . $videoAuthorId : null;
 
+// Description: try shortDescription first, then microformat, then detailedMetadata
 $videoDescription = $videoDetails['shortDescription'] ?? null;
-if (($videoDescription === null || $videoDescription === '') && !empty($microformat['description']['simpleText'])) {
-    $videoDescription = $microformat['description']['simpleText'];
+if ($videoDescription === null || $videoDescription === '') {
+    // Try microformat description
+    $microDesc = $microformat['description']['simpleText'] ?? null;
+    if ($microDesc !== '') {
+        $videoDescription = $microDesc;
+    }
+}
+if ($videoDescription === null || $videoDescription === '') {
+    // Try detailedMetadataSnippets
+    $dm = $videoDetails['detailedMetadataSnippets'] ?? null;
+    if (is_array($dm) && isset($dm[0]['snippetText'])) {
+        $videoDescription = $dm[0]['snippetText'];
+    }
 }
 if ($videoDescription !== null && $videoDescription !== '') {
     $videoDescriptionHTML = nl2br(htmlspecialchars($videoDescription, ENT_QUOTES, 'UTF-8'));
@@ -876,8 +888,26 @@ $Calender['Minutes'] = (int)floor($rem / 60);
 $Calender['Seconds'] = $rem % 60;
 
 $rawViews = (int)($videoDetails['viewCount'] ?? 0);
-if ($rawViews === 0 && !empty($microformat['viewCount'])) {
-    $rawViews = (int)$microformat['viewCount'];
+if ($rawViews === 0) {
+    // Try microformat viewCount
+    $microViews = $microformat['viewCount'] ?? null;
+    if ($microViews !== null && $microViews !== '') {
+        $rawViews = (int)preg_replace('/\D+/', '', $microViews) ?? 0;
+    }
+    // Try detailedMetadata viewCount
+    if ($rawViews === 0) {
+        $dm = $videoDetails['detailedMetadataSnippets'] ?? null;
+        if (is_array($dm) && isset($dm[0]['viewCount'])) {
+            $rawViews = (int)preg_replace('/\D+/', '', $dm[0]['viewCount']) ?? 0;
+        }
+    }
+    // Try longViewCount from videoDetails
+    if ($rawViews === 0) {
+        $longViews = $videoDetails['viewCountLong'] ?? null;
+        if ($longViews !== null && $longViews !== '') {
+            $rawViews = (int)preg_replace('/\D+/', '', $longViews) ?? 0;
+        }
+    }
 }
 $viewCount = $rawViews > 0 ? number_format($rawViews, 0, '.', ',') : null;
 
@@ -2217,27 +2247,57 @@ if (!$hasMuxedTrack) {
 $rawQualityMap     = function_exists('yt_quality_map') ? yt_quality_map($localStreams) : [];
 $playerQualityMap = $buildQualityMapFromStreams($localStreams);
 
-if ($playerQualityMap === [] && function_exists('innertube_get_streams')) {
-    try {
-        $forcedStreams = innertube_get_streams($video_id, true);
-        if (is_array($forcedStreams)
-            && (!empty($forcedStreams['formats']) || !empty($forcedStreams['videoOnly']) || !empty($forcedStreams['hlsUrl']))) {
-            $localStreams = $forcedStreams;
-            $rawQualityMap = function_exists('yt_quality_map') ? yt_quality_map($localStreams) : [];
-            $playerQualityMap = $buildQualityMapFromStreams($localStreams);
+// Enhanced fallback: if quality map empty, try innertube_get_streams with better checks
+if ($playerQualityMap === [] || count($playerQualityMap) < 3) {
+    if (function_exists('innertube_get_streams')) {
+        try {
+            // Try with force refresh
+            $forcedStreams = innertube_get_streams($video_id, true);
+            if (is_array($forcedStreams)) {
+                // Check for various stream structures YouTube might return
+                $hasFormats    = !empty($forcedStreams['formats']);
+                $hasVideoOnly  = !empty($forcedStreams['videoOnly']);
+                $hasHlsUrl     = !empty($forcedStreams['hlsUrl']);
+                $hasAudioOnly  = !empty($forcedStreams['audioOnly']);
+                $hasStreamsArr = !empty($forcedStreams['streams']);
+                $hasData       = $hasFormats || $hasVideoOnly || $hasHlsUrl || $hasAudioOnly || $hasStreamsArr;
 
-            if (is_array($localStreams['audioOnly'] ?? null) && !empty($localStreams['audioOnly']['url'])) {
-                $hasAudioTrack = true;
+                if ($hasData) {
+                    $localStreams = $forcedStreams;
+                    $rawQualityMap = function_exists('yt_quality_map') ? yt_quality_map($localStreams) : [];
+                    $playerQualityMap = $buildQualityMapFromStreams($localStreams);
+
+                    // Derive audio/muxed track info from forced streams
+                    if (is_array($localStreams['audioOnly'] ?? null)) {
+                        $hasAudioTrack = !empty($localStreams['audioOnly']['url']);
+                    } else {
+                        $hasAudioTrack = false;
+                    }
+                    if (!empty($localStreams['formats'])) {
+                        $hasMuxedTrack = true;
+                    }
+                    if (!empty($localStreams['videoOnly']) && is_array($localStreams['audioOnly'] ?? null)) {
+                        $hasAudioTrack = true;
+                    }
+                }
             }
-            if (!empty($localStreams['formats'])) {
-                $hasMuxedTrack = true;
-            }
-            if (!empty($localStreams['videoOnly']) && is_array($localStreams['audioOnly'] ?? null)) {
-                $hasAudioTrack = true;
+        } catch (Throwable $e) {
+            error_log('[api.php] forced streams fallback failed v=' . $video_id . ' ' . $e->getMessage());
+        }
+    }
+
+    // If still empty, try yt-dlp fallback via get_video.php cache
+    if ($playerQualityMap === []) {
+        $cachedFile = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'gv_cache' . DIRECTORY_SEPARATOR . sha1($video_id) . '.json';
+        if (is_file($cachedFile)) {
+            $cached = json_decode((string)@file_get_contents($cachedFile), true);
+            if (is_array($cached) && ($cached['source'] ?? '') === 'ytdlp' && !empty($cached['streams'])) {
+                $localStreams = $cached;
+                $rawQualityMap = function_exists('yt_quality_map') ? yt_quality_map($localStreams) : [];
+                $playerQualityMap = $buildQualityMapFromStreams($localStreams);
+                error_log('[api.php] yt-dlp cache used v=' . $video_id);
             }
         }
-    } catch (Throwable $e) {
-        $__streamErr = get_class($e) . ': ' . $e->getMessage();
     }
 }
 

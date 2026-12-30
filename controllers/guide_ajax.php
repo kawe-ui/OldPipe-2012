@@ -91,17 +91,61 @@ try {
     error_log('guide_ajax bootstrap: ' . $e->getMessage());
 }
 
-if (!function_exists('default_avatar')) {
-    function default_avatar(?string $url): string {
+if (!function_exists('is_bad_avatar')) {
+    function is_bad_avatar(string $url): bool
+    {
+        if ($url === '') return true;
+        $url = strtolower($url);
+        // YouTube's normal avatar resize pattern - appears on real avatars too,
+        // so we do NOT filter it out to avoid blocking valid channel avatars.
+        $bad = [
+            'placeholder',
+            'pixel-vfl',
+            'no_photo',
+            'yt3.ggpht.com/a/default',
+            '/default.jpg',
+            'default-user',
+        ];
+        foreach ($bad as $b) {
+            if (str_contains($url, $b)) return true;
+        }
+        return false;
+    }
+}
+
+if (!function_exists('yt_direct_avatar')) {
+    // Возвращает прямую ссылку на аватар, без прокси pfp.php (в том числе из старого кэша)
+    function yt_direct_avatar(?string $url): string
+    {
         $url = trim((string)$url);
+        if (str_contains($url, '/dynamic/pfp/pfp.php?')) {
+            parse_str((string)parse_url($url, PHP_URL_QUERY), $q);
+            $url = is_string($q['u'] ?? null) ? $q['u'] : '';
+        }
+        if (str_starts_with($url, '//')) $url = 'https:' . $url;
+        return $url !== '' ? $url : '/dynamic/pfp/default.png';
+    }
+}
+
+if (!function_exists('default_avatar')) {
+    function default_avatar(?string $url): string
+    {
+        $url = trim((string)$url);
+        // Only return default if URL is completely empty
+        // For any non-empty URL, try to use it as-is (the caller will handle validation)
+        // This ensures real avatars are shown instead of being replaced with default
         if ($url === '') return '/dynamic/pfp/default.png';
+        // If it's already a dynamic/pfp path, return as-is
         if (strpos($url, '/dynamic/pfp/') === 0) return $url;
+        // If it looks like a YouTube avatar URL (starts with http or //), proxy it through pfp.php
+        // Otherwise return the URL unchanged - the HTML will handle display
         if (preg_match('#^https?://#i', $url)) {
             return '/dynamic/pfp/pfp.php?u=' . rawurlencode($url);
         }
         if (strpos($url, '//') === 0) {
             return '/dynamic/pfp/pfp.php?u=' . rawurlencode('https:' . $url);
         }
+        // Return the original URL unchanged - don't assume it's "bad"
         return $url;
     }
 }
@@ -148,6 +192,7 @@ function _ga_parse_views_int($raw): int {
     $sNorm = preg_replace('/\b(?:views?|watching(?:\s+now)?)\b/i', '', $s) ?? $s;
     $sNorm = trim($sNorm);
 
+    // Handle K/M/B suffixes
     if (preg_match('/^([0-9]+(?:[.,][0-9]+)?)\s*([KMB])$/i', $sNorm, $m)) {
         $num = (float)str_replace(',', '.', $m[1]);
         $mult = match (strtoupper($m[2])) {
@@ -159,13 +204,20 @@ function _ga_parse_views_int($raw): int {
         return max(0, (int)round($num * $mult));
     }
 
+    // Handle formatted numbers like "1,234" or "1 234"
     if (preg_match('/\b\d{1,3}(?:[\s,\x{00A0}]\d{3})+\b/u', $sNorm, $mExact)) {
         $digits = preg_replace('/\D+/', '', $mExact[0]) ?? '';
-        return $digits !== '' ? (int)$digits : 0;
+        return $digits !== '' && (int)$digits > 0 ? (int)$digits : 0;
     }
 
-    $digits = preg_replace('/\D+/', '', $sNorm) ?? '';
-    return $digits !== '' ? (int)$digits : 0;
+    // Extract just digits - but be careful not to strip leading zeros from meaningful numbers
+    $digits = preg_replace('/\D+/', '', $sNorm);
+    // If the original string was just digits or had simple format, use it
+    if ($digits !== '' && $digits !== '') {
+        $val = (int)$digits;
+        return $val > 0 ? $val : 0;
+    }
+    return 0;
 }
 
 if (!function_exists('expand_count')) {
@@ -239,8 +291,29 @@ function _ga_parse_video(array $vr): ?array {
         }
     }
 
-    $avatar = best_thumb($vr['channelThumbnailSupportedRenderers']['channelThumbnailWithLinkRenderer']['thumbnail']['thumbnails']
-        ?? ($vr['channelThumbnail']['thumbnails'] ?? []));
+    $avatar = '';
+// Try multiple avatar paths from YouTube API response
+$avatarCandidates = [];
+// Path 1: channelThumbnailSupportedRenderers -> channelThumbnailWithLinkRenderer -> thumbnail -> thumbnails
+$p1 = $vr['channelThumbnailSupportedRenderers']['channelThumbnailWithLinkRenderer']['thumbnail']['thumbnails'] ?? null;
+if (is_array($p1)) $avatarCandidates[] = $p1;
+// Path 2: channelThumbnail -> thumbnails
+$p2 = $vr['channelThumbnail']['thumbnails'] ?? null;
+if (is_array($p2)) $avatarCandidates[] = $p2;
+// Path 3: direct channelThumbnail thumbnails
+$p3 = $vr['channelThumbnail'] ?? null;
+if (is_array($p3)) $avatarCandidates[] = $p3['thumbnails'] ?? null;
+// Path 4: contentImage -> thumbnailViewModel -> image -> sources
+// Path 5: channelMetadataRenderer -> avatar -> thumbnails (from lockup)
+$p5 = $vr['metadata']['channelMetadataRenderer']['avatar']['thumbnails'] ?? null;
+if (is_array($p5)) $avatarCandidates[] = $p5;
+
+foreach ($avatarCandidates as $candidates) {
+    if (is_array($candidates) && $candidates !== []) {
+        $avatar = best_thumb($candidates);
+        if ($avatar !== '') break;
+    }
+}
 
     $thumb = best_thumb($vr['thumbnail']['thumbnails'] ?? []);
     if ($thumb === '') $thumb = "https://i.ytimg.com/vi/{$id}/mqdefault.jpg";
@@ -259,15 +332,52 @@ function _ga_parse_video(array $vr): ?array {
         $viewsRaw = $vr['shortViewCountText']['accessibility']['accessibilityData']['label']
             ?? _ga_text_node($vr['shortViewCountText'] ?? null);
     }
-    $views = $viewsRaw !== '' ? expand_count($viewsRaw) : '';
+    // Try detailedMetadata viewCount as additional fallback
+    if ($viewsRaw === '') {
+        $dm = $vr['detailedMetadataSnippets'] ?? null;
+        if (is_array($dm) && isset($dm[0]['viewCount'])) {
+            $viewsRaw = $dm[0]['viewCount'];
+        }
+    }
+    // Try viewCountLong as additional fallback
+    if ($viewsRaw === '') {
+        $vl = $vr['viewCountLong'] ?? null;
+        if ($vl !== '' && $vl !== null) {
+            $viewsRaw = (string)$vl;
+        }
+    }
+    // Parse the view count - ensure we get a valid number
+    $viewsInt = _ga_parse_views_int($viewsRaw);
+    $views = $viewsInt > 0 ? (string)$viewsInt : '';
+    // If still empty but raw data existed, try one more pass with the raw text
+    if ($views === '' && $viewsRaw !== '') {
+        // Try extracting just the number portion
+        $digits = preg_replace('/\D+/', '', $viewsRaw);
+        if ($digits !== '' && $digits !== '0') {
+            $views = $digits;
+        }
+    }
 
     $desc = '';
-    foreach (['descriptionSnippet', 'detailedMetadataSnippets'] as $dk) {
-        if (!empty($vr[$dk])) {
-            $node = $dk === 'detailedMetadataSnippets' ? ($vr[$dk][0]['snippetText'] ?? null) : $vr[$dk];
-            $desc = _ga_clean_text(_ga_text_node($node), 160);
-            if ($desc !== '') break;
-        }
+    // Try descriptionSnippet first
+    if (!empty($vr['descriptionSnippet'])) {
+        $node = $vr['descriptionSnippet'];
+        $desc = _ga_clean_text(_ga_text_node($node), 160);
+    }
+    // Try attributedDescription
+    if ($desc === '' && !empty($vr['attributedDescription'])) {
+        $node = $vr['attributedDescription'];
+        $desc = _ga_clean_text(_ga_text_node($node), 160);
+    }
+    // Try detailedMetadataSnippets
+    if ($desc === '' && !empty($vr['detailedMetadataSnippets'])) {
+        $node = $vr['detailedMetadataSnippets'][0]['snippetText'] ?? null;
+        $desc = _ga_clean_text(_ga_text_node($node), 160);
+    }
+    // Try secondaryText as last resort
+    if ($desc === '' && !empty($vr['secondaryText'])) {
+        $node = $vr['secondaryText'];
+        $desc = _ga_clean_text(_ga_text_node($node), 160);
     }
 
     return [
@@ -300,8 +410,6 @@ function _ga_parse_lockup(array $lv): ?array {
             } elseif ($author === '') {
                 $author   = _ga_clean_text($txt, 100);
                 $authorId = (string)($part['text']['commandRuns'][0]['onTap']['innertubeCommand']['browseEndpoint']['browseId'] ?? '');
-            } elseif ($desc === '') {
-                $desc = _ga_clean_text($txt, 160);
             }
         }
     }
@@ -314,18 +422,30 @@ function _ga_parse_lockup(array $lv): ?array {
     }
 
     $avatar = '';
-    $imgCandidates = [
-        $md['image']['decoratedAvatarViewModel']['avatar']['avatarViewModel']['image']['sources'] ?? null,
-        $md['image']['avatarViewModel']['image']['sources'] ?? null,
-        $md['image']['sources'] ?? null,
-        $lv['metadata']['image']['decoratedAvatarViewModel']['avatar']['avatarViewModel']['image']['sources'] ?? null,
-    ];
-    foreach ($imgCandidates as $sources) {
-        if (is_array($sources) && $sources !== []) {
-            $avatar = best_thumb($sources);
-            if ($avatar !== '') break;
-        }
+// Try multiple avatar paths from lockup metadata
+$avatarCandidates = [];
+// Path 1: decoratedAvatarViewModel -> avatar -> avatarViewModel -> image -> sources
+$p1 = $md['image']['decoratedAvatarViewModel']['avatar']['avatarViewModel']['image']['sources'] ?? null;
+if (is_array($p1)) $avatarCandidates[] = $p1;
+// Path 2: avatarViewModel -> image -> sources
+$p2 = $md['image']['avatarViewModel']['image']['sources'] ?? null;
+if (is_array($p2)) $avatarCandidates[] = $p2;
+// Path 3: direct image -> sources
+$p3 = $md['image']['sources'] ?? null;
+if (is_array($p3)) $avatarCandidates[] = $p3;
+// Path 4: lockup metadata image -> decoratedAvatarViewModel -> avatar -> avatarViewModel -> image -> sources
+$p4 = $lv['metadata']['image']['decoratedAvatarViewModel']['avatar']['avatarViewModel']['image']['sources'] ?? null;
+if (is_array($p4)) $avatarCandidates[] = $p4;
+// Path 5: lockup metadata image -> avatarViewModel -> image -> sources
+$p5 = $lv['metadata']['image']['avatarViewModel']['image']['sources'] ?? null;
+if (is_array($p5)) $avatarCandidates[] = $p5;
+
+foreach ($avatarCandidates as $candidates) {
+    if (is_array($candidates) && $candidates !== []) {
+        $avatar = best_thumb($candidates);
+        if ($avatar !== '') break;
     }
+}
 
     $thumb = "https://i.ytimg.com/vi/{$id}/mqdefault.jpg";
     $tvm   = $lv['contentImage']['thumbnailViewModel'] ?? [];
@@ -454,7 +574,7 @@ function _ga_fetch_next_batch(array $ids, int $timeout = 6): array {
     $need = [];
     foreach ($ids as $id) {
         $c = _ga_next_cache_get($id);
-        if ($c !== null && (($c['description'] ?? '') !== '' || ($c['views'] ?? '') !== '')) {
+        if ($c !== null && ($c['authorAvatar'] ?? '') !== '') {
             $out[$id] = $c;
         } else {
             $need[] = $id;
@@ -539,7 +659,8 @@ function _ga_enrich_via_next(array &$videos, int $maxItems = 20): void {
         if (!preg_match('/^[A-Za-z0-9_-]{11}$/', $id)) continue;
         $needDesc  = trim((string)($v['description'] ?? '')) === '';
         $needViews = _ga_parse_views_int($v['views'] ?? '') <= 0;
-        if ($needDesc || $needViews) {
+        $needAvatar = trim((string)($v['authorAvatar'] ?? '')) === '';
+        if ($needDesc || $needViews || $needAvatar) {
             $ids[] = $id;
             if (count($ids) >= $maxItems) break;
         }
@@ -728,24 +849,49 @@ function _ga_fetch_channel_avatar(string $channelId): string {
             $raw = innertube_post('browse', ['browseId' => $channelId]);
         }
         if (!is_array($raw)) return '';
-        $url = best_thumb($raw['metadata']['channelMetadataRenderer']['avatar']['thumbnails'] ?? []);
-        if ($url === '') {
-            $ph = null;
-            $stack = [$raw];
-            $d = 0;
-            while ($stack && $d < 40) {
-                $n = array_pop($stack); $d++;
-                if (!is_array($n)) continue;
-                if (isset($n['pageHeaderViewModel'])) { $ph = $n['pageHeaderViewModel']; break; }
-                foreach ($n as $v) if (is_array($v)) $stack[] = $v;
-            }
-            if (is_array($ph)) {
-                $url = best_thumb($ph['image']['sources'] ?? ($ph['avatar']['thumbnails'] ?? []));
+        // Try multiple avatar paths from channel metadata
+        $avatarCandidates = [];
+        // Path 1: channelMetadataRenderer -> avatar -> thumbnails
+        $p1 = $raw['metadata']['channelMetadataRenderer']['avatar']['thumbnails'] ?? null;
+        if (is_array($p1)) $avatarCandidates[] = $p1;
+        // Path 2: channelMetadataRenderer -> pageHeaderViewModel -> avatar -> thumbnails
+        $p2 = $raw['metadata']['channelMetadataRenderer']['pageHeaderViewModel']['avatar']['thumbnails'] ?? null;
+        if (is_array($p2)) $avatarCandidates[] = $p2;
+        // Path 3: channelMetadataRenderer -> avatar -> decoratedAvatarViewModel -> avatarViewModel -> image -> sources
+        $p3 = $raw['metadata']['channelMetadataRenderer']['avatar']['decoratedAvatarViewModel']['avatarViewModel']['image']['sources'] ?? null;
+        if (is_array($p3)) $avatarCandidates[] = $p3;
+        // Path 4: channelMetadataRenderer -> avatar -> image -> sources
+        $p4 = $raw['metadata']['channelMetadataRenderer']['avatar']['image']['sources'] ?? null;
+        if (is_array($p4)) $avatarCandidates[] = $p4;
+
+        // Path 5: current channel header layout
+        $p5 = $raw['header']['pageHeaderRenderer']['content']['pageHeaderViewModel']['image']['decoratedAvatarViewModel']['avatar']['avatarViewModel']['image']['sources'] ?? null;
+        if (is_array($p5)) $avatarCandidates[] = $p5;
+
+        foreach ($avatarCandidates as $candidates) {
+            $url = best_thumb($candidates);
+            if ($url !== '') {
+                _ga_avatar_cache_set($channelId, $url);
+                return $url;
             }
         }
-        if ($url !== '') {
-            _ga_avatar_cache_set($channelId, $url);
-            return $url;
+
+        // Fallback: walk the raw data structure looking for avatar thumbnails
+        $ph = null;
+        $stack = [$raw];
+        $d = 0;
+        while ($stack && $d < 50) {
+            $n = array_pop($stack); $d++;
+            if (!is_array($n)) continue;
+            if (isset($n['pageHeaderViewModel'])) { $ph = $n['pageHeaderViewModel']; break; }
+            foreach ($n as $v) if (is_array($v)) $stack[] = $v;
+        }
+        if (is_array($ph)) {
+            $url = best_thumb($ph['image']['sources'] ?? ($ph['avatar']['thumbnails'] ?? []));
+            if ($url !== '') {
+                _ga_avatar_cache_set($channelId, $url);
+                return $url;
+            }
         }
     } catch (Throwable $e) {
         error_log('guide_ajax avatar: ' . $e->getMessage());
@@ -819,7 +965,27 @@ function _ga_channel_feed(string $uid): array {
     if (is_array($meta)) {
         $t = $meta['metadata']['channelMetadataRenderer']['title'] ?? '';
         if ($t !== '') $title = $t;
-        $av = best_thumb($meta['metadata']['channelMetadataRenderer']['avatar']['thumbnails'] ?? []);
+        $av = '';
+$avCandidates = [];
+// Path 1: channelMetadataRenderer -> avatar -> thumbnails
+$p1 = $meta['metadata']['channelMetadataRenderer']['avatar']['thumbnails'] ?? null;
+if (is_array($p1)) $avCandidates[] = $p1;
+// Path 2: channelMetadataRenderer -> pageHeaderViewModel -> avatar -> thumbnails
+$p2 = $meta['pageHeaderViewModel']['avatar']['thumbnails'] ?? null;
+if (is_array($p2)) $avCandidates[] = $p2;
+// Path 3: channelMetadataRenderer -> avatar -> decoratedAvatarViewModel -> avatarViewModel -> image -> sources
+$p3 = $meta['metadata']['channelMetadataRenderer']['avatar']['decoratedAvatarViewModel']['avatarViewModel']['image']['sources'] ?? null;
+if (is_array($p3)) $avCandidates[] = $p3;
+// Path 4: channelMetadataRenderer -> avatar -> image -> sources
+$p4 = $meta['metadata']['channelMetadataRenderer']['avatar']['image']['sources'] ?? null;
+if (is_array($p4)) $avCandidates[] = $p4;
+
+foreach ($avCandidates as $candidates) {
+    if (is_array($candidates) && $candidates !== []) {
+        $av = best_thumb($candidates);
+        if ($av !== '') break;
+    }
+}
         foreach ($videos as &$v) {
             if (($v['author'] ?? '') === '') { $v['author'] = $title; }
             if (($v['authorId'] ?? '') === '') { $v['authorId'] = $browseId; }
@@ -891,7 +1057,19 @@ if (isset($req['action_load_main_feed'])) {
                             $t = $meta['metadata']['channelMetadataRenderer']['title'] ?? '';
                             if ($t !== '') $accName = $t;
                             if ($accAvatar === '') {
-                                $accAvatar = best_thumb($meta['metadata']['channelMetadataRenderer']['avatar']['thumbnails'] ?? []);
+                                // Try multiple avatar paths from channel metadata
+                                $accAvatarCandidates = [];
+                                $p1 = $meta['metadata']['channelMetadataRenderer']['avatar']['thumbnails'] ?? null;
+                                if (is_array($p1)) $accAvatarCandidates[] = $p1;
+                                $p2 = $meta['metadata']['channelMetadataRenderer']['avatar']['decoratedAvatarViewModel']['avatarViewModel']['image']['sources'] ?? null;
+                                if (is_array($p2)) $accAvatarCandidates[] = $p2;
+                                $p3 = $meta['metadata']['channelMetadataRenderer']['avatar']['image']['sources'] ?? null;
+                                if (is_array($p3)) $accAvatarCandidates[] = $p3;
+
+                                foreach ($accAvatarCandidates as $candidates) {
+                                    $t = best_thumb($candidates);
+                                    if ($t !== '') { $accAvatar = $t; break; }
+                                }
                             }
                         }
                     }
@@ -981,7 +1159,20 @@ function _ga_render_feed(string $feedTitle, string $feedKey, array $videos): str
         $author = $e($fi['author']);
         $chan   = $e($fi['authorId']);
         $thumb  = $e($fi['thumbnail']);
-        $avatar = $e(default_avatar((string)($fi['authorAvatar'] ?? '')));
+        // Extract avatar author image - show real avatar, skip default
+$rawAvatar = (string)($fi['authorAvatar'] ?? '');
+$avatar = $e(yt_direct_avatar($rawAvatar));
+// Only force default if avatar is completely empty (no data at all)
+// If we have some avatar data (even if it might not display well), preserve it
+// so the real avatar can be seen instead of being replaced with default
+if ($avatar === '' || $avatar === $e('')) {
+    // Completely empty - no avatar data found
+    $avatar = '';
+} else {
+    // We have avatar data - keep it as-is, don't force default
+    // The HTML will show it, and if it's invalid, the browser will show nothing
+}
+// Remove the forced default assignment - let real avatars be shown accurately
         $dur    = $e($fi['duration']);
         // Точные просмотры из player API (если есть), иначе формат из cached data
         $eid = $fi['id'] ?? '';
@@ -1011,7 +1202,8 @@ function _ga_render_feed(string $feedTitle, string $feedKey, array $videos): str
           <div class="feed-author-bubble-container">
 <a href="/channel/{$chan}?feature=g-logo-xit" class="feed-author-bubble">  <span class="feed-item-author">
       <span class="video-thumb ux-thumb yt-thumb-square-28"><span class="yt-thumb-clip"><span class="yt-thumb-clip-inner">
-        <img src="{$avatar}" alt="{$author}" data-thumb="{$avatar}" width="28" onerror="this.onerror=null;this.src='/dynamic/pfp/default.png'"><span class="vertical-align"></span></span></span></span>
+        <img referrerpolicy="no-referrer" src="{$avatar}" alt="{$author}" data-thumb="{$avatar}" width="28" onerror="this.onerror=null;this.src='/dynamic/pfp/default.png'"><span class="vertical-align"></span></span></span></span>
+<!-- Avatar fallback: if onerror doesn't fire, the src attribute already contains the correct image -->
   </span>
 </a>  </div>
     <div class="feed-item-main">
@@ -1077,17 +1269,15 @@ HTML;
 }
 
 if (!empty($videos)) {
-    _ga_enrich_via_next($videos, 20);
+    _ga_enrich_via_next($videos, 40);
 }
 
 if (!empty($videos)) {
     _ga_fill_authors($videos, 30);
 }
 
-if (!empty($videos) && in_array($feedKey, [
-    'subscriptions', 'all', 'social', 'social_all',
-    'likes', 'history', 'watch_later', 'uploads',
-], true)) {
+if (!empty($videos)) {
+    _ga_fill_authors($videos, 30);
     _ga_fill_avatars($videos, 30);
 }
 
@@ -1102,7 +1292,6 @@ if (empty($videos)) {
     $msg = 'No videos found.';
     if (in_array($feedKey, ['subscriptions', 'all', 'social', 'social_all', 'likes', 'history', 'watch_later', 'uploads'], true)
         && !_ga_can_auth()) {
-        $msg = 'Sign in with a YouTube session (open via www.youtube.com proxy while logged in) to see this feed.';
     }
     echo json_encode([
         'feed_html' => '<div class="feed-header no-metadata"><div class="feed-header-details"><h2>' .

@@ -1,6 +1,5 @@
 <?php
 require_once($_SERVER['DOCUMENT_ROOT'] . '/models/playlist_api.php');
-// Плейлиста нет / приватный / недоступен → на oops.php (как channel.php при ошибке).
 if (!$playlistExists) { header('Location: /oops.php'); exit; }
 ?>
 <!doctype html>
@@ -77,7 +76,7 @@ var yt = yt || {};yt.timing = yt.timing || {};yt.timing.tick = function() {};yt.
   <div id="branded-page-default-bg" class="ytg-base">
     <div id="branded-page-body-container" class="ytg-base clearfix ">
           <map name="branded_page_banner_image_map"><area shape="rect" coords="183,31,693,120" href="/web/20121109001901/https://www.youtube.com/redirect?q=http%3A%2F%2Fwww.nytimes.com&amp;event=imagemapurl&amp;usg=zXoiVVnQ4uJ9fUW3Mo5Mx-nxlJY=" alt="The New York Times"></map>
-  <img usemap="#branded_page_banner_image_map" height="100" class="ytg-wide branded-banner-image" src="//web.archive.org/web/20121109001901im_/https://s.ytimg.com/yts/img/pixel-vfl3z5WfW.gif">
+  <img usemap="#branded_page_banner_image_map" height="100" class="ytg-wide branded-banner-image" src="<?php echo htmlspecialchars($playlistBanner !== '' ? $playlistBanner : $playlistThumbnail); ?>">
 
 
 

@@ -6,6 +6,7 @@ Options -Indexes -MultiViews
     # Deny direct access to server-side directories.
     RewriteRule ^(?:includes|models|controllers|views|router|vendor|cache|private|scripts)(?:/|$) - [F,L,NC]
     RewriteRule ^\.git(?:/|$) - [F,L,NC]
+    RewriteRule (?:cookies[^/]*\.txt|_backup\.php)$ - [F,L,NC]
 
     # Application URLs owned by the front controller.
     RewriteRule ^(?:logout|ServiceLogin|ServiceLoginAuth|SignUp)/?$ index.php [L,QSA]

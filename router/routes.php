@@ -83,6 +83,12 @@ $router->get('/channel/([^/]+)/featured', $page('controllers/channel.php', ['id'
 $router->get('/channel/([^/]+)', $page('controllers/channel.php', ['id']));
 $router->get('/user/([^/]+)/videos', $page('controllers/channel_videos.php', ['id']));
 $router->get('/user/([^/]+)', $page('controllers/channel.php', ['id']));
+$router->get('/@([^/]+)/videos', static function (string $name) use ($page): void {
+    $page('controllers/channel_videos.php', ['id'])('@' . $name);
+});
+$router->get('/@([^/]+)(?:/featured)?', static function (string $name) use ($page): void {
+    $page('controllers/channel.php', ['id'])('@' . $name);
+});
 
 // --- Player pages ----------------------------------------------------------
 $router->get('/embed/([^/]+)', $page('controllers/embed.php', ['id']));
@@ -97,13 +103,16 @@ $router->get('/feeds/api/(.*)', $page('controllers/leanback_api.php', ['__gdata'
 
 // --- Public alias for the model layer: /api/<model> -> models/<model>[.php] --
 $router->all('/api/(.+)', static function (string $model) use ($root, $notFound): void {
-    foreach (['models/' . $model, 'models/' . $model . '.php'] as $candidate) {
-        if (is_file($root . '/' . $candidate)) {
-            require $root . '/' . $candidate;
+    $base = realpath($root . '/models') . DIRECTORY_SEPARATOR;
+    foreach ([$base . $model, $base . $model . '.php'] as $candidate) {
+        $file = realpath($candidate);
+
+        if ($file !== false && str_starts_with($file, $base) && str_ends_with($file, '.php')) {
+            require $file;
             return;
         }
     }
-    $notFound();
+$notFound();
 });
 
 // --- Historic URLs and real handlers (broadest pattern, registered last) ----

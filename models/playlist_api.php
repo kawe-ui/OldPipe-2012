@@ -11,6 +11,9 @@
 
 require_once($_SERVER['DOCUMENT_ROOT'] . '/models/servermain.php');
 
+// ─── Constants ──────────────────────────────────────────────────────────────
+define('PL_CACHE_VER', 1);
+
 // ─── Defaults (экспортируемые переменные для playlist.php) ─────────────────────
 $playlistExists      = false;
 $playlistError       = '';   // '' | 'not_found' | 'unavailable'
@@ -26,7 +29,8 @@ $playlistViews       = '';   // «1,234,567»
 $playlistUpdated     = '';   // «Updated 2 days ago»
 $playlistDuration    = '';   // суммарная длительность загруженных видео, «58:38:03»
 $playlistThumbnail   = '';
-$playlistVideos      = [];    // [['id','title','author','authorId','duration','thumbnail','index','views','ago'], …]
+$playlistBanner      = '';   // баннер плейлиста (обложка шапки)
+$playlistVideos      = [];
 
 // ─── Определяем идентификатор ─────────────────────────────────────────────────
 if (empty($playlist_id)) {
@@ -58,7 +62,7 @@ function _pl_sum_duration(array $videos): string {
     return $h > 0 ? sprintf('%d:%02d:%02d', $h, $mm, $ss) : sprintf('%d:%02d', $mm, $ss);
 }
 
-// Алерт-ошибка плейлиста («The playlist does not exist.» и т.п.).
+/** Алерт-ошибка плейлиста («The playlist does not exist.» и т.п.). */
 function _pl_alert_error(array $raw): ?string {
     foreach ($raw['alerts'] ?? [] as $a) {
         $r = $a['alertRenderer'] ?? ($a['alertWithButtonRenderer'] ?? null);
@@ -79,73 +83,7 @@ function _pl_classify_error(string $text): string {
     return 'unavailable';
 }
 
-// ─── Шапка плейлиста: заголовок, автор, счётчики, обложка ──────────────────────
-// browse VL… обычно кладёт их в header.playlistHeaderRenderer; для «новых»
-// ответов без него — фолбэк на microformatDataRenderer.
-function _pl_header(array $raw): array {
-    $out = ['title' => '', 'description' => '', 'author' => '', 'authorId' => '',
-            'views' => '', 'count' => '', 'updated' => '', 'thumb' => ''];
-
-    $h = _sm_find_renderer($raw, 'playlistHeaderRenderer');
-    if ($h !== null) {
-        $out['title']       = _pl_text($h['title'] ?? []);
-        $out['description'] = _pl_text($h['descriptionText'] ?? []);
-
-        if (preg_match('/([\d][\d.,]*)/', _pl_text($h['numVideosText'] ?? []), $m)) $out['count'] = $m[1];
-        if (preg_match('/([\d][\d.,]*)/', _pl_text($h['viewCountText'] ?? []), $m)) $out['views'] = $m[1];
-
-        $own = $h['ownerText']['runs'][0] ?? null;
-        if (is_array($own)) {
-            $out['author']   = $own['text'] ?? '';
-            $out['authorId'] = $own['navigationEndpoint']['browseEndpoint']['browseId'] ?? '';
-        }
-        $out['thumb'] = best_thumb(
-            $h['playlistHeaderBanner']['heroPlaylistThumbnailRenderer']['thumbnail']['thumbnails'] ?? []
-        );
-    }
-
-    // «Updated …» — точного поля нет, ищем строку по всей шапке.
-    $updated = _pl_find_updated($h ?? $raw);
-    if ($updated !== '') $out['updated'] = $updated;
-
-    // Фолбэк на microformat, если заголовок так и не нашёлся.
-    if ($out['title'] === '') {
-        $mf = _sm_find_renderer($raw, 'microformatDataRenderer');
-        if ($mf !== null) {
-            $out['title']       = $mf['title'] ?? '';
-            $out['description'] = $out['description'] !== '' ? $out['description'] : ($mf['description'] ?? '');
-            if ($out['thumb'] === '') $out['thumb'] = best_thumb($mf['thumbnail']['thumbnails'] ?? []);
-        }
-    }
-    return $out;
-}
-
-/** Рекурсивно ищет фразу «Updated …» целиком (собирая runs, а не первый кусок). */
-function _pl_find_updated($node, int $depth = 0): string {
-    if ($depth > 12 || !is_array($node)) return '';
-    // Полная строка из runs («Updated » + «today» = «Updated today»)
-    if (isset($node['runs']) && is_array($node['runs'])) {
-        $t = trim(runs_to_text($node['runs']));
-        if (preg_match('/^(Updated|Last updated)\b/i', $t)) return $t;
-    }
-    if (isset($node['content']) && is_string($node['content'])) {
-        $t = trim($node['content']);
-        if (preg_match('/^(Updated|Last updated)\b/i', $t)) return $t;
-    }
-    if (isset($node['simpleText']) && is_string($node['simpleText'])) {
-        $t = trim($node['simpleText']);
-        if (preg_match('/^(Updated|Last updated)\b/i', $t)) return $t;
-    }
-    foreach ($node as $v) {
-        if (is_array($v)) {
-            $r = _pl_find_updated($v, $depth + 1);
-            if ($r !== '') return $r;
-        }
-    }
-    return '';
-}
-
-// ─── Видео плейлиста (playlistVideoRenderer) ──────────────────────────────────
+/** Строка из runs, а не первый кусок. */
 function _pl_collect_videos(array $node, array &$out, int $depth = 0): void {
     if ($depth > 40 || count($out) >= 200) return;
     foreach ($node as $k => $v) {
@@ -209,24 +147,23 @@ function _pl_collect_videos(array $node, array &$out, int $depth = 0): void {
                     }
                 }
             }
-
-            $tvm   = $v['contentImage']['thumbnailViewModel'] ?? [];
-            $thumb = best_thumb($tvm['image']['sources'] ?? []) ?: "https://i.ytimg.com/vi/{$id}/mqdefault.jpg";
-            $dur   = '';
+            $dur = '';
             foreach ($tvm['overlays'] ?? [] as $ov) {
                 foreach ($ov['thumbnailBottomOverlayViewModel']['badges'] ?? [] as $b) {
                     $t = $b['thumbnailBadgeViewModel']['text'] ?? '';
-                    if (preg_match('/^\d+:\d{2}(:\d{2})?$/', $t)) { $dur = $t; break 2; }
+                    if (preg_match('/^\d+:\d{2}(:\d{2})?$/', (string) $t)) {
+                        $dur = $t;
+                        break 2;
+                    }
                 }
             }
-
             $out[] = [
                 'id'        => $id,
                 'title'     => $title,
                 'author'    => $author,
                 'authorId'  => $authorId,
                 'duration'  => $dur,
-                'thumbnail' => $thumb,
+                'thumbnail' => best_thumb($v['contentImage']['thumbnailViewModel']['image']['sources'] ?? []),
                 'index'     => (string)(count($out) + 1),
                 'views'     => $views,
                 'ago'       => $ago,
@@ -238,10 +175,6 @@ function _pl_collect_videos(array $node, array &$out, int $depth = 0): void {
 }
 
 /** Токен продолжения списка (плейлист отдаёт видео страницами по ~100). */
-// Новый ответ кладёт его в continuationItemViewModel, старый — в
-// continuationItemRenderer. Токен лежит матрёшкой (continuationCommand →
-// innertubeCommand → continuationCommand → token), поэтому берём его глубоким
-// поиском, а не первым попавшимся continuationCommand.
 function _pl_continuation(array $node): ?string {
     foreach (['continuationItemViewModel', 'continuationItemRenderer'] as $rk) {
         $r = _sm_find_renderer($node, $rk);
@@ -265,9 +198,75 @@ function _pl_deep_token($node): ?string {
     return null;
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
-//  Сборка данных плейлиста
-// ═══════════════════════════════════════════════════════════════════════════════
+// ─── Шапка плейлиста: заголовок, автор, счётчики, обложка ──────────────────────
+// browse VL… обычно кладёт их в header.playlistHeaderRenderer; для «новых»
+// ответов без него — фолбэк на microformatDataRenderer.
+function _pl_header(array $raw): array {
+    $out = ['title' => '', 'description' => '', 'author' => '', 'authorId' => '',
+            'views' => '', 'count' => '', 'updated' => '', 'thumb' => '', 'banner' => ''];
+
+    $h = _sm_find_renderer($raw, 'playlistHeaderRenderer');
+    if ($h !== null) {
+        $out['title']       = _pl_text($h['title'] ?? []);
+        $out['description'] = _pl_text($h['descriptionText'] ?? []);
+
+        if (preg_match('/([\d][\d.,]*)/', _pl_text($h['numVideosText'] ?? []), $m)) $out['count'] = $m[1];
+        if (preg_match('/([\d][\d.,]*)/', _pl_text($h['viewCountText'] ?? []), $m)) $out['views'] = $m[1];
+
+        $own = $h['ownerText']['runs'][0] ?? null;
+        if (is_array($own)) {
+            $out['author']   = $own['text'] ?? '';
+            $out['authorId'] = $own['navigationEndpoint']['browseEndpoint']['browseId'] ?? '';
+        }
+        // Извлекаем баннер/обложку из playlistHeaderBanner
+        $bannerThumbs = $h['playlistHeaderBanner']['heroPlaylistThumbnailRenderer']['thumbnail']['thumbnails'] ?? [];
+        $out['banner'] = function_exists('best_thumb') ? (string)best_thumb($bannerThumbs) : '';
+        $out['thumb']  = $out['banner'];
+    }
+
+    // «Updated …» — точного поля нет, ищем строку по всей шапке.
+    $updated = _pl_find_updated($h ?? $raw);
+    if ($updated !== '') $out['updated'] = $updated;
+
+    // Фолбэк на microformat, если заголовок так и не нашёлся.
+    if ($out['title'] === '') {
+        $mf = _sm_find_renderer($raw, 'microformatDataRenderer');
+        if ($mf !== null) {
+            $out['title']       = $mf['title'] ?? '';
+            $out['description'] = $out['description'] !== '' ? $out['description'] : ($mf['description'] ?? '');
+            if ($out['banner'] === '') $out['banner'] = best_thumb($mf['thumbnail']['thumbnails'] ?? []);
+            if ($out['thumb'] === '') $out['thumb'] = best_thumb($mf['thumbnail']['thumbnails'] ?? []);
+        }
+    }
+    return $out;
+}
+
+/** Рекурсивно ищет фразу «Updated …» целиком (собирая runs, а не первый кусок). */
+function _pl_find_updated($node, int $depth = 0): string {
+    if ($depth > 12 || !is_array($node)) return '';
+    // Полная строка из runs («Updated » + «today» = «Updated today»)
+    if (isset($node['runs']) && is_array($node['runs'])) {
+        $t = trim(runs_to_text($node['runs']));
+        if (preg_match('/^(Updated|Last updated)\b/i', $t)) return $t;
+    }
+    if (isset($node['content']) && is_string($node['content'])) {
+        $t = trim($node['content']);
+        if (preg_match('/^(Updated|Last updated)\b/i', $t)) return $t;
+    }
+    if (isset($node['simpleText']) && is_string($node['simpleText'])) {
+        $t = trim($node['simpleText']);
+        if (preg_match('/^(Updated|Last updated)\b/i', $t)) return $t;
+    }
+    foreach ($node as $v) {
+        if (is_array($v)) {
+            $r = _pl_find_updated($v, $depth + 1);
+            if ($r !== '') return $r;
+        }
+    }
+    return '';
+}
+
+// ─── Поиск видео в плейлисте ─────────────────────────────────────────────────
 function pl_fetch(string $rawId): array {
     $fail = fn(string $err, string $text = '') => ['exists' => false, 'error' => $err, 'errorText' => $text];
 
@@ -285,12 +284,16 @@ function pl_fetch(string $rawId): array {
     $videos = [];
     _pl_collect_videos($raw, $videos);
 
-    // Ни заголовка, ни видео — считаем, что плейлиста нет.
+    // Ni zagolovka, ni video — schodim, chto playlista net.
     if ($hdr['title'] === '' && empty($videos)) {
         return $fail('not_found', 'This playlist does not exist.');
     }
 
-    // Дотягиваем следующие страницы видео (с потолком, чтобы не висеть вечно).
+    // Izmenchaem banner i obложku iz zagolovka pleylista
+    $banner = function_exists('best_thumb') ? (string)best_thumb($hdr['playlistHeaderBanner']['heroPlaylistThumbnailRenderer']['thumbnail']['thumbnails'] ?? []) : '';
+    $thumb  = $banner;
+
+    // Dotsyaem sleduushee stranitsyu video (s potolka, ctoby ne vest' vechno).
     $token = _pl_continuation($raw);
     for ($guard = 0; $token !== null && count($videos) < 200 && $guard < 3; $guard++) {
         $page = innertube_post('browse', ['continuation' => $token]);
@@ -306,26 +309,23 @@ function pl_fetch(string $rawId): array {
     }
 
     return [
-        'exists'      => true,
-        'error'       => '',
-        'errorText'   => '',
-        'id'          => $rawId,
-        'title'       => $hdr['title'] !== '' ? $hdr['title'] : 'Playlist',
-        'description' => $hdr['description'],
-        'author'      => $hdr['author'],
-        'authorId'    => $hdr['authorId'],
-        'views'       => $hdr['views'],
-        'count'       => $hdr['count'],
-        'updated'     => $hdr['updated'],
-        'thumbnail'   => $hdr['thumb'] !== '' ? $hdr['thumb'] : (!empty($videos) ? $videos[0]['thumbnail'] : ''),
-        'videos'      => $videos,
+        'exists'        => true,
+        'error'         => '',
+        'errorText'     => '',
+        'id'            => $rawId,
+        'title'         => $hdr['title'] !== '' ? $hdr['title'] : 'Playlist',
+        'description'   => $hdr['description'],
+        'author'        => $hdr['author'],
+        'authorId'      => $hdr['authorId'],
+        'count'         => $hdr['count'],
+        'updated'       => $hdr['updated'],
+        'thumbnail'     => $banner,
+        'banner'        => $banner,
+        'videos'        => $videos,
     ];
 }
 
-// ─── Кэш собранных данных плейлиста ───────────────────────────────────────────
-// Версия схемы: поднимать при изменении набора полей pl_fetch().
-define('PL_CACHE_VER', 1);
-
+// ─── Кэширование данных плейлиста ────────────────────────────────────────────
 function pl_fetch_cached(string $rawId): array {
     $key = CACHE_DIR . '/playlist_v' . PL_CACHE_VER . '_' . sha1($rawId) . '.json';
 
@@ -368,8 +368,8 @@ if ($playlist_id === '') {
         $playlistViews       = $d['views'];
         $playlistUpdated     = $d['updated'];
         $playlistThumbnail   = $d['thumbnail'];
+        $playlistBanner      = $d['banner'];
         $playlistVideos      = $d['videos'];
-        $playlistDuration    = _pl_sum_duration($playlistVideos);
     }
 }
 

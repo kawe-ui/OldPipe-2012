@@ -226,7 +226,11 @@ if (window.yt.timing) {yt.timing.tick("ct");}    </script>
   <div id="branded-page-default-bg" class="ytg-base">
     <div id="branded-page-body-container" class="ytg-base clearfix enable-fancy-subscribe-button">
           <map name="branded_page_banner_image_map"></map>
+  <?php if (!empty($channelBanner)): ?>
+  <img usemap="#branded_page_banner_image_map" height="150" class="ytg-wide branded-banner-image" src="<?php echo htmlspecialchars($channelBanner); ?>">
+  <?php else: ?>
   <img usemap="#branded_page_banner_image_map" height="150" class="ytg-wide branded-banner-image" src="/yts/img/pixel-vfl3z5WfW.gif">
+  <?php endif; ?>
 
       <div id="branded-page-header-container" class="ytg-wide banner-displayed-mode">
           <div id="branded-page-header" class="ytg-wide">
